@@ -17,7 +17,9 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       if (store && typeof store.getClient === 'function') {
         this.redisClient = store.getClient();
       } else {
-        throw new Error('Unable to get Redis client from cache manager');
+        // No Redis store (using in-memory cache) — skip connection
+        this.logger.warn('Redis not available — running with in-memory cache only');
+        return;
       }
       
       // Set up event listeners
@@ -45,8 +47,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       await this.redisClient.connect();
       this.logger.log('Redis connection established successfully');
     } catch (error) {
-      this.logger.error('Failed to connect to Redis:', error);
-      throw error;
+      // Non-fatal — app continues without Redis
+      this.logger.warn('Redis connection failed — running with in-memory cache only. Error: ' + (error as Error).message);
     }
   }
 
@@ -73,6 +75,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    */
   async isHealthy(): Promise<boolean> {
     try {
+      if (!this.redisClient) return false;
       const result = await this.redisClient.ping();
       return result === 'PONG';
     } catch (error) {
@@ -85,6 +88,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Get Redis connection info
    */
   async getInfo(): Promise<string> {
+    if (!this.redisClient) return 'Redis not available (in-memory mode)';
     try {
       return await this.redisClient.info();
     } catch (error) {
@@ -97,16 +101,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Increment a counter with expiration
    */
   async increment(key: string, ttl?: number): Promise<number> {
+    if (!this.redisClient) return 0;
     try {
       const value = await this.redisClient.incr(key);
       if (ttl && value === 1) {
-        // Set expiration only on first increment
         await this.redisClient.expire(key, ttl);
       }
       return value;
     } catch (error) {
       this.logger.error(`Failed to increment key ${key}:`, error);
-      throw error;
+      return 0;
     }
   }
 
@@ -114,11 +118,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Get a value by key
    */
   async get(key: string): Promise<string | null> {
+    if (!this.redisClient) return null;
     try {
       return await this.redisClient.get(key);
     } catch (error) {
       this.logger.error(`Failed to get key ${key}:`, error);
-      throw error;
+      return null;
     }
   }
 
@@ -126,6 +131,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Set a value with optional TTL
    */
   async set(key: string, value: string, ttl?: number): Promise<void> {
+    if (!this.redisClient) return;
     try {
       if (ttl) {
         await this.redisClient.setex(key, ttl, value);
@@ -134,7 +140,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       this.logger.error(`Failed to set key ${key}:`, error);
-      throw error;
     }
   }
 
@@ -142,11 +147,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Delete a key
    */
   async delete(key: string): Promise<void> {
+    if (!this.redisClient) return;
     try {
       await this.redisClient.del(key);
     } catch (error) {
       this.logger.error(`Failed to delete key ${key}:`, error);
-      throw error;
     }
   }
 
@@ -154,6 +159,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Delete keys matching a pattern
    */
   async deletePattern(pattern: string): Promise<number> {
+    if (!this.redisClient) return 0;
     try {
       const keys = await this.redisClient.keys(pattern);
       if (keys.length > 0) {
@@ -162,7 +168,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       return 0;
     } catch (error) {
       this.logger.error(`Failed to delete pattern ${pattern}:`, error);
-      throw error;
+      return 0;
     }
   }
 
@@ -170,12 +176,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Check if a key exists
    */
   async exists(key: string): Promise<boolean> {
+    if (!this.redisClient) return false;
     try {
       const result = await this.redisClient.exists(key);
       return result === 1;
     } catch (error) {
       this.logger.error(`Failed to check existence of key ${key}:`, error);
-      throw error;
+      return false;
     }
   }
 
@@ -183,11 +190,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Get TTL of a key
    */
   async ttl(key: string): Promise<number> {
+    if (!this.redisClient) return -1;
     try {
       return await this.redisClient.ttl(key);
     } catch (error) {
       this.logger.error(`Failed to get TTL of key ${key}:`, error);
-      throw error;
+      return -1;
     }
   }
 
@@ -195,11 +203,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Add to a set
    */
   async sadd(key: string, ...members: string[]): Promise<number> {
+    if (!this.redisClient) return 0;
     try {
       return await this.redisClient.sadd(key, ...members);
     } catch (error) {
       this.logger.error(`Failed to add to set ${key}:`, error);
-      throw error;
+      return 0;
     }
   }
 
@@ -207,12 +216,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Check if member exists in set
    */
   async sismember(key: string, member: string): Promise<boolean> {
+    if (!this.redisClient) return false;
     try {
       const result = await this.redisClient.sismember(key, member);
       return result === 1;
     } catch (error) {
       this.logger.error(`Failed to check set membership ${key}:`, error);
-      throw error;
+      return false;
     }
   }
 
@@ -220,11 +230,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
    * Remove from set
    */
   async srem(key: string, ...members: string[]): Promise<number> {
+    if (!this.redisClient) return 0;
     try {
       return await this.redisClient.srem(key, ...members);
     } catch (error) {
       this.logger.error(`Failed to remove from set ${key}:`, error);
-      throw error;
+      return 0;
     }
   }
 }
