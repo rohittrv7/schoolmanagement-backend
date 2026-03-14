@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Patch, Param, Res } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Res, UseGuards } from '@nestjs/common';
 import { SuperAdminService } from './super-admin.service';
 import {
   CreateSchoolDto,
@@ -8,10 +8,14 @@ import {
 } from './dto/super-admin.dto';
 import { LoginAdminDto, SetupAdminDto } from './dto/super-admin-auth.dto';
 import type { Request, Response } from 'express';
+import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
+import { RolesGuard } from '../security/guards/roles.guard';
+import { UserRole } from 'src/common/enums/user-role.enum';
+import { Roles } from 'src/common/decorators/roles.decorator';
 
-// @UseGuards(JwtAuthGuard, RolesGuard)
-// @Roles(UserRole.SUPER_ADMIN)
 @Controller('super-admin')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.SUPER_ADMIN)
 // TODO: Yahan baad me hum @UseGuards(JwtAuthGuard) lagayenge security ke liye
 export class SuperAdminController {
   constructor(private readonly superAdminService: SuperAdminService) {}
