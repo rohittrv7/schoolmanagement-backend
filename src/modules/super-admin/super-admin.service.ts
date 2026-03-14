@@ -40,37 +40,37 @@ export class SuperAdminService {
     // private emailService: EmailService,
   ) {}
 
-  // async onModuleInit() {
-  //   await this.seedDefaultFeatures();
-  // }
+  async onModuleInit() {
+    await this.seedDefaultFeatures();
+  }
 
-  // private async seedDefaultFeatures() {
-  //   // isDefault hata diya gaya hai
-  //   console.log('sedding..........');
-  //   const featuresList = [
-  //     { name: 'Dashboard', code: 'DASHBOARD' },
-  //     { name: 'Staff', code: 'STAFF' },
-  //     { name: 'Teacher', code: 'TEACHER' },
-  //     { name: 'Student', code: 'STUDENT' },
-  //     { name: 'Schedule', code: 'SCHEDULE' },
-  //     { name: 'Class', code: 'CLASS' },
-  //     { name: 'Announcement', code: 'ANNOUNCEMENT' },
-  //     { name: 'Fee Management', code: 'FEE_MANAGEMENT' },
-  //   ];
+  private async seedDefaultFeatures() {
+    // isDefault hata diya gaya hai
+    console.log('sedding..........');
+    const featuresList = [
+      { name: 'Dashboard', code: 'DASHBOARD' },
+      { name: 'Staff', code: 'STAFF' },
+      { name: 'Teacher', code: 'TEACHER' },
+      { name: 'Student', code: 'STUDENT' },
+      { name: 'Schedule', code: 'SCHEDULE' },
+      { name: 'Class', code: 'CLASS' },
+      { name: 'Announcement', code: 'ANNOUNCEMENT' },
+      { name: 'Fee Management', code: 'FEE_MANAGEMENT' },
+    ];
 
-  //   for (const feature of featuresList) {
-  //     const exists = await this.featureRepo.findOne({
-  //       where: { code: feature.code },
-  //     });
-  //     if (!exists) {
-  //       const newFeature = this.featureRepo.create(feature);
-  //       await this.featureRepo.save(newFeature);
-  //     }
-  //   }
-  //   console.log(
-  //     '[SuperAdminService] Database Features Seeded Successfully! 🌱',
-  //   );
-  // }
+    for (const feature of featuresList) {
+      const exists = await this.featureRepo.findOne({
+        where: { code: feature.code },
+      });
+      if (!exists) {
+        const newFeature = this.featureRepo.create(feature);
+        await this.featureRepo.save(newFeature);
+      }
+    }
+    console.log(
+      '[SuperAdminService] Database Features Seeded Successfully! 🌱',
+    );
+  }
 
   async getAllFeatures() {
     const features = await this.featureRepo.find();

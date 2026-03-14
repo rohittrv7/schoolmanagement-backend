@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { SuperAdminService } from './super-admin.service';
-import { SuperAdminController } from './super-admin.controller';
+import { SuperAdminController, SuperAdminPublicController } from './super-admin.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { School } from './entities/school.entity';
 import { PlatformSetting } from './entities/setting.entity';
@@ -30,7 +30,7 @@ import { SecurityModule } from '../security/security.module';
     SecurityModule,
   ],
 
-  controllers: [SuperAdminController],
+  controllers: [SuperAdminController, SuperAdminPublicController],
   providers: [SuperAdminService, TenantConnectionService, EmailService],
 })
 export class SuperAdminModule {}
