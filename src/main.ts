@@ -59,10 +59,9 @@ async function bootstrap() {
     credentials: true,
   });
 
-  await app.listen(process.env.PORT || 3000, '0.0.0.0');
-
-  await app.listen(3000);
-  console.log(`🚀 Application is running on: http://localhost:3000`);
-  console.log(`📄 Swagger Docs: http://localhost:3000/api`);
+  const port = process.env.PORT || 3000;
+  await app.listen(port, '0.0.0.0');
+  console.log(`🚀 Application is running on port ${port}`);
+  console.log(`📄 Swagger Docs: http://localhost:${port}/docs`);
 }
 bootstrap();
