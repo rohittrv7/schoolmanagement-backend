@@ -1,0 +1,114 @@
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Announcement } from 'src/modules/announcements/entities/announcement.entity';
+import { Attendance } from 'src/modules/attendance/entities/attendance.entity';
+import { SchoolClass } from 'src/modules/classes/entities/class.entity';
+import { FeeReceipt } from 'src/modules/fees/entities/fee-receipt.entity';
+import { FeeRecord } from 'src/modules/fees/entities/fee-record.entity';
+import { FeeStructure } from 'src/modules/fees/entities/fee-structure.entity';
+import { PaymentSubmission } from 'src/modules/fees/entities/payment-submission.entity';
+import { Book } from 'src/modules/library/entities/book.entity';
+import { BookIssue } from 'src/modules/library/entities/book-issue.entity';
+import { BookReturn } from 'src/modules/library/entities/book-return.entity';
+import { Fine } from 'src/modules/library/entities/fine.entity';
+import { Reservation } from 'src/modules/library/entities/reservation.entity';
+import { Mark } from 'src/modules/marks/entities/mark.entity';
+import { Parent } from 'src/modules/parents/entities/parent.entity';
+import { ParentStudent } from 'src/modules/parents/entities/parent-student.entity';
+import { Schedule } from 'src/modules/schedules/entities/schedule.entity';
+import { Staff } from 'src/modules/staff/entities/staff.entity';
+import { Student } from 'src/modules/students/entities/student.entity';
+import { Teacher } from 'src/modules/teachers/entities/teacher.entity';
+import { DataSource } from 'typeorm';
+
+@Injectable()
+export class TenantConnectionService {
+  // Ye Map pehle se bane hue connections ko yaad rakhega (Cache)
+  private dataSources: Map<string, DataSource> = new Map();
+
+  async getTenantDataSource(
+    tenantKey: string,
+    dbUrl: string,
+  ): Promise<DataSource> {
+    // Guard: dbUrl must be present
+    if (!dbUrl) {
+      console.error(`[Error] dbUrl is missing for tenant: ${tenantKey}. Token may be expired or ENCRYPTION_KEY mismatch.`);
+      throw new InternalServerErrorException(
+        'Failed to connect to the School Database.',
+      );
+    }
+
+    // 1. Agar connection pehle se hai aur active hai, to usi ko return kardo (Super Fast!)
+    if (this.dataSources.has(tenantKey)) {
+      const existingDataSource = this.dataSources.get(tenantKey);
+      if (existingDataSource && existingDataSource.isInitialized) {
+        return existingDataSource;
+      }
+    }
+
+    // 2. Agar connection nahi hai, to naya banao
+    // SSL sirf cloud DBs ke liye (neon, supabase, render, etc.) - local ke liye nahi
+    const safeDbUrl = String(dbUrl || '');
+    const isCloudDb = safeDbUrl.includes('neon.tech') ||
+      safeDbUrl.includes('supabase.co') ||
+      safeDbUrl.includes('render.com') ||
+      safeDbUrl.includes('railway.app') ||
+      safeDbUrl.includes('amazonaws.com') ||
+      safeDbUrl.includes('sslmode=require');
+
+    const dataSource = new DataSource({
+      type: 'postgres',
+      url: safeDbUrl,
+      ssl: isCloudDb ? { rejectUnauthorized: false } : false,
+      extra: {
+        connectionTimeoutMillis: 10000,
+        statement_timeout: 10000,
+      },
+      entities: [
+        Student,
+        Staff,
+        Teacher,
+        SchoolClass,
+        Announcement,
+        Schedule,
+        Attendance,
+        FeeStructure,
+        FeeRecord,
+        PaymentSubmission,
+        FeeReceipt,
+        Book,
+        BookIssue,
+        BookReturn,
+        Fine,
+        Reservation,
+        Mark,
+        Parent,
+        ParentStudent,
+      ],
+      synchronize: true,
+    });
+
+    try {
+      await dataSource.initialize();
+      // Naye connection ko Map me save kar lo taaki agli baar jaldi mil jaye
+      this.dataSources.set(tenantKey, dataSource);
+      console.log(`[Success] Connected to DB for tenant: ${tenantKey}`);
+      return dataSource;
+    } catch (error) {
+      console.error(`[Error] DB Connection failed for ${tenantKey}:`, error);
+      throw new InternalServerErrorException(
+        'Failed to connect to the School Database.',
+      );
+    }
+  }
+
+  // School delete/deactivate hone par connection close karne ke liye
+  async destroyTenantConnection(tenantKey: string) {
+    if (this.dataSources.has(tenantKey)) {
+      const dataSource = this.dataSources.get(tenantKey);
+      if (dataSource && dataSource.isInitialized) {
+        await dataSource.destroy();
+      }
+      this.dataSources.delete(tenantKey);
+    }
+  }
+}
