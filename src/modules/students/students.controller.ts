@@ -125,7 +125,7 @@ export class StudentsController {
       httpOnly: true,
       secure: isProduction,
       sameSite: isProduction ? 'none' : 'lax',
-      domain: isProduction ? process.env.domain : '.localhost',
+      // domain: isProduction ? process.env.domain : '.localhost',
       maxAge: 24 * 60 * 60 * 1000,
     });
 
