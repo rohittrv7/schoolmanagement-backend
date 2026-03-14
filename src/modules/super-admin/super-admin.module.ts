@@ -10,6 +10,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Feature } from './entities/feature.entity';
 import { TenantConnectionService } from 'src/core/database/tenant-connection.service';
 import { EmailService } from './email.service';
+import { SecurityModule } from '../security/security.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { EmailService } from './email.service';
         },
       }),
     }),
+    SecurityModule,
   ],
 
   controllers: [SuperAdminController],
