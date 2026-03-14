@@ -48,15 +48,25 @@ async function bootstrap() {
 
   const configService = app.get<ConfigService>(ConfigService);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
-  const allowedOrigins = configService
-    .get<string>('FRONTEND_URL')
-    ?.split(',')
-    .map((origin) => origin.trim());
+
+  const rawOrigins = configService.get<string>('FRONTEND_URL') || '';
+  const allowedOrigins = rawOrigins
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/$/, '')); // strip trailing slash
 
   app.enableCors({
-    origin: allowedOrigins,
-    methods: configService.get<string>('CORS_METHODS'),
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      // Allow requests with no origin (mobile apps, curl, Postman)
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS: Origin ${origin} not allowed`), false);
+    },
+    methods: configService.get<string>('CORS_METHODS') || 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'],
+    exposedHeaders: ['Set-Cookie'],
   });
 
   const port = process.env.PORT || 3000;
