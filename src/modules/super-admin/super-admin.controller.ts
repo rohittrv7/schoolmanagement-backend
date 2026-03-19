@@ -20,12 +20,15 @@ export class SuperAdminPublicController {
 
   private setCookie(res: Response, token: string) {
     const isProduction = process.env.NODE_ENV === 'production';
+    // In dev, skip cookie — Bearer token handles auth cross-origin
+    // In production, set httpOnly cookie as additional security layer
+    if (!isProduction) return;
     res.cookie('Authentication', token, {
       httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
-      // domain: isProduction ? process.env.COOKIE_DOMAIN : '.localhost',
+      secure: true,
+      sameSite: 'none',
       maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
     });
   }
 
