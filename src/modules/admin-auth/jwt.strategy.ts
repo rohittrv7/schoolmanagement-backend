@@ -17,14 +17,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor() {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
+        // 1. Try Authorization: Bearer <token> header first (myAdmin uses this)
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
+        // 2. Fallback to httpOnly cookie (Principle app uses this)
         (request: Request) => {
-          let token = null;
-          const cookies =
-            request && (request.cookies as Record<string, string>);
-          if (cookies && cookies['Authentication']) {
-            token = cookies['Authentication'];
-          }
-          return token;
+          const cookies = request && (request.cookies as Record<string, string>);
+          return cookies?.['Authentication'] ?? null;
         },
       ]),
       ignoreExpiration: false,

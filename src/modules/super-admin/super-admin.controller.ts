@@ -41,7 +41,8 @@ export class SuperAdminPublicController {
   ) {
     const result = await this.superAdminService.loginAdmin(dto);
     this.setCookie(res, result.accessToken);
-    return { message: 'Login successful', user: result.user };
+    // Return accessToken in body too — frontend uses Bearer header (cross-origin safe)
+    return { message: 'Login successful', user: result.user, accessToken: result.accessToken };
   }
 }
 
