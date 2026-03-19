@@ -26,7 +26,8 @@ export class AdminAuthController {
   async login(@Body() dto: UniversalLoginDto, @Res({ passthrough: true }) res: Response) {
     const result = await this.adminAuthService.loginUniversal(dto);
     this.setCookie(res, result.accessToken);
-    return { message: 'Login successful', data: { user: result.user, school: result.school } };
+    // Return accessToken in body too — frontend uses Bearer header (cross-origin safe)
+    return { message: 'Login successful', data: { user: result.user, school: result.school }, accessToken: result.accessToken };
   }
 
   @Post('parent/login')
@@ -34,7 +35,7 @@ export class AdminAuthController {
     const result = await this.adminAuthService.loginUniversal(dto);
     if (result.user.role !== 'PARENT') throw new UnauthorizedException('Invalid credentials for parent login');
     this.setCookie(res, result.accessToken);
-    return { message: 'Parent login successful', data: { user: result.user, school: result.school } };
+    return { message: 'Parent login successful', data: { user: result.user, school: result.school }, accessToken: result.accessToken };
   }
 
   @Get('my-features')
