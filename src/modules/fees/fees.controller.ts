@@ -10,7 +10,10 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFile,
+  BadRequestException,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { FeesService } from './fees.service';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
@@ -114,22 +117,39 @@ export class FeesController {
         feeRecordId: { type: 'string' },
         amount: { type: 'number' },
         notes: { type: 'string' },
-        file: {
-          type: 'string',
-          format: 'binary',
-        },
+        file: { type: 'string', format: 'binary' },
       },
     },
   })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { storage: require('multer').memoryStorage() }))
   async submitPayment(
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: SubmitPaymentDto,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    // TODO: Upload file to cloud storage and get URL
-    const paymentProofUrl = file ? `uploads/${file.filename}` : '';
+    // Store file as base64 data URL so it can be displayed directly in browser
+    let paymentProofUrl = '';
+    if (file) {
+      const base64 = file.buffer.toString('base64');
+      paymentProofUrl = `data:${file.mimetype};base64,${base64}`;
+    }
     return this.feesService.submitPayment(user, dto, paymentProofUrl);
+  }
+
+  // IMPORTANT: static routes MUST come before parameterized routes in NestJS
+  @Get('payments/pending')
+  @ApiOperation({ summary: 'Get pending payments for approval' })
+  async getPendingPayments(@CurrentUser() user: CurrentUserPayload) {
+    return this.feesService.getPendingPayments(user);
+  }
+
+  @Get('payments/history/:studentId')
+  @ApiOperation({ summary: 'Get payment submission history for a student' })
+  async getPaymentHistory(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.feesService.getPaymentHistory(user, studentId);
   }
 
   @Get('payments/my/:studentId')
@@ -155,12 +175,6 @@ export class FeesController {
   // PAYMENT APPROVAL ENDPOINTS
   // ==========================================
 
-  @Get('payments/pending')
-  @ApiOperation({ summary: 'Get pending payments for approval' })
-  async getPendingPayments(@CurrentUser() user: CurrentUserPayload) {
-    return this.feesService.getPendingPayments(user);
-  }
-
   @Patch('payments/:id/approve')
   @ApiOperation({ summary: 'Approve payment' })
   async approvePayment(
@@ -168,7 +182,15 @@ export class FeesController {
     @Param('id') id: string,
     @Body() dto: ApprovePaymentDto,
   ) {
-    return this.feesService.approvePayment(user, id, dto);
+    // Guard: ensure id is a plain string UUID, not an object or JSON string
+    let paymentId = String(id);
+    if (paymentId.startsWith('{')) {
+      try { paymentId = JSON.parse(paymentId).id ?? paymentId; } catch { /* ignore */ }
+    }
+    if (!paymentId || paymentId === '[object Object]' || paymentId === 'undefined') {
+      throw new BadRequestException('Invalid payment ID');
+    }
+    return this.feesService.approvePayment(user, paymentId, dto);
   }
 
   @Patch('payments/:id/reject')
@@ -178,7 +200,14 @@ export class FeesController {
     @Param('id') id: string,
     @Body() dto: RejectPaymentDto,
   ) {
-    return this.feesService.rejectPayment(user, id, dto);
+    let paymentId = String(id);
+    if (paymentId.startsWith('{')) {
+      try { paymentId = JSON.parse(paymentId).id ?? paymentId; } catch { /* ignore */ }
+    }
+    if (!paymentId || paymentId === '[object Object]' || paymentId === 'undefined') {
+      throw new BadRequestException('Invalid payment ID');
+    }
+    return this.feesService.rejectPayment(user, paymentId, dto);
   }
 
   // ==========================================
@@ -204,7 +233,21 @@ export class FeesController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('classId') classId?: string,
+    @Res() res?: Response,
   ) {
-    return this.feesService.exportFeeReport(user, format, { startDate, endDate, classId });
+    const result = await this.feesService.exportFeeReport(user, format, { startDate, endDate, classId });
+
+    if (format === 'csv') {
+      const filename = `fee-report-${new Date().toISOString().split('T')[0]}.csv`;
+      res!.setHeader('Content-Type', 'text/csv');
+      res!.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res!.send(result.data);
+    }
+
+    // PDF
+    const filename = `fee-report-${new Date().toISOString().split('T')[0]}.pdf`;
+    res!.setHeader('Content-Type', 'application/pdf');
+    res!.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res!.send(result.data);
   }
 }

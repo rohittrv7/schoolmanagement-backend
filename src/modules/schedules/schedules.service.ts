@@ -8,6 +8,7 @@ import { CreateScheduleDto } from './dto/create-schedule.dto';
 import { GetSchedulesQueryDto } from './dto/get-schedules-query.dto';
 import { TenantConnectionService } from '../../core/database/tenant-connection.service';
 import { Schedule } from './entities/schedule.entity';
+import { Teacher } from '../teachers/entities/teacher.entity';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
 
 export interface ScheduleSlot {
@@ -40,31 +41,34 @@ export class SchedulesService {
         );
       const scheduleRepo = tenantDataSource.getRepository(Schedule);
 
-      // Check 1: Teacher Clash Check
-      const teacherClash = await scheduleRepo.findOne({
-        where: {
-          teacherId: dto.teacherId,
-          dayOfWeek: dto.dayOfWeek,
-          startTime: dto.startTime,
-        },
-      });
+      // Check 1: Teacher overlap — any existing slot on same day that overlaps new time range
+      // Overlap condition: existing.startTime < dto.endTime AND existing.endTime > dto.startTime
+      const teacherClash = await scheduleRepo
+        .createQueryBuilder('s')
+        .where('s.teacherId = :teacherId', { teacherId: dto.teacherId })
+        .andWhere('s.dayOfWeek = :day', { day: dto.dayOfWeek })
+        .andWhere('s.startTime < :endTime', { endTime: dto.endTime })
+        .andWhere('s.endTime > :startTime', { startTime: dto.startTime })
+        .getOne();
+
       if (teacherClash) {
         throw new ConflictException(
-          'This teacher already has a class at this time.',
+          `This teacher already has a class from ${teacherClash.startTime} to ${teacherClash.endTime} on ${dto.dayOfWeek}.`,
         );
       }
 
-      // Check 2: Room Clash Check
-      const roomClash = await scheduleRepo.findOne({
-        where: {
-          roomNumber: dto.roomNumber,
-          dayOfWeek: dto.dayOfWeek,
-          startTime: dto.startTime,
-        },
-      });
+      // Check 2: Room overlap — same room, same day, overlapping time
+      const roomClash = await scheduleRepo
+        .createQueryBuilder('s')
+        .where('s.roomNumber = :room', { room: dto.roomNumber })
+        .andWhere('s.dayOfWeek = :day', { day: dto.dayOfWeek })
+        .andWhere('s.startTime < :endTime', { endTime: dto.endTime })
+        .andWhere('s.endTime > :startTime', { startTime: dto.startTime })
+        .getOne();
+
       if (roomClash) {
         throw new ConflictException(
-          'This room is already booked at this time.',
+          `Room ${dto.roomNumber} is already booked from ${roomClash.startTime} to ${roomClash.endTime} on ${dto.dayOfWeek}.`,
         );
       }
 
@@ -195,6 +199,7 @@ export class SchedulesService {
           user.dbUrl,
         );
       const scheduleRepo = tenantDataSource.getRepository(Schedule);
+      const teacherRepo = tenantDataSource.getRepository(Teacher);
 
       const queryBuilder = scheduleRepo.createQueryBuilder('schedule');
 
@@ -207,15 +212,28 @@ export class SchedulesService {
       if (dayOfWeek)
         queryBuilder.andWhere('schedule.dayOfWeek = :dayOfWeek', { dayOfWeek });
 
-      // Monday to Friday order me lane ke liye custom ordering DB level par ho sakti hai,
-      // par simple startTime sort abhi ke liye theek hai.
       queryBuilder.orderBy('schedule.startTime', 'ASC');
 
       const schedules = await queryBuilder.getMany();
 
+      // Enrich with teacher names
+      const teacherIds = [...new Set(schedules.map((s) => s.teacherId))];
+      const teachers = teacherIds.length > 0
+        ? await teacherRepo.findByIds(teacherIds)
+        : [];
+      const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+
+      const enriched = schedules.map((s) => {
+        const teacher = teacherMap.get(s.teacherId);
+        return {
+          ...s,
+          teacher: teacher ? { id: teacher.id, name: teacher.name } : undefined,
+        };
+      });
+
       return {
         success: true,
-        data: schedules,
+        data: enriched,
       };
     } catch {
       throw new InternalServerErrorException('Failed to fetch schedules.');

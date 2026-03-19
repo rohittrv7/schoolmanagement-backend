@@ -37,6 +37,17 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Invalid token');
     }
 
+    // Super-admin tokens don't have tenantKey/schoolId — allow them through
+    if (payload.role === 'SUPER_ADMIN') {
+      return {
+        id: payload.sub,
+        email: payload.email,
+        role: payload.role,
+        schoolId: null,
+        dbUrl: null,
+      };
+    }
+
     // Decrypt the tenantKey to get the plain dbUrl
     const transformer = new EncryptionTransformer();
     const plainDbUrl = transformer.from(payload.tenantKey);

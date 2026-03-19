@@ -1,7 +1,8 @@
-import { Controller, Body, Res, Get, UseGuards, Post, UnauthorizedException } from '@nestjs/common';
+import { Controller, Body, Res, Get, UseGuards, Post, Patch, UnauthorizedException, Query } from '@nestjs/common';
 import type { Response } from 'express';
 import { AdminAuthService } from './admin-auth.service';
 import { UniversalLoginDto } from './dto/admin-login.dto';
+import { ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, AdminChangePasswordDto } from './dto/forgot-password.dto';
 import { CurrentUser } from 'src/common/decorators/current-user.decorator';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
@@ -13,47 +14,27 @@ export class AdminAuthController {
 
   private setCookie(res: Response, token: string) {
     const isProduction = process.env.NODE_ENV === 'production';
-
     res.cookie('Authentication', token, {
       httpOnly: true,
       secure: isProduction,
       sameSite: isProduction ? 'none' : 'lax',
-      // domain: isProduction ? process.env.domain : '.localhost',
       maxAge: 24 * 60 * 60 * 1000,
     });
   }
 
   @Post('login')
-  async login(
-    @Body() dto: UniversalLoginDto,
-    @Res({ passthrough: true }) res: Response,
-  ) {
+  async login(@Body() dto: UniversalLoginDto, @Res({ passthrough: true }) res: Response) {
     const result = await this.adminAuthService.loginUniversal(dto);
-
     this.setCookie(res, result.accessToken);
-    return {
-      message: 'Login successful',
-      data: { user: result.user, school: result.school },
-    };
+    return { message: 'Login successful', data: { user: result.user, school: result.school } };
   }
 
   @Post('parent/login')
-  async parentLogin(
-    @Body() dto: UniversalLoginDto,
-    @Res({ passthrough: true }) res: Response,
-  ) {
+  async parentLogin(@Body() dto: UniversalLoginDto, @Res({ passthrough: true }) res: Response) {
     const result = await this.adminAuthService.loginUniversal(dto);
-
-    // Verify that the logged-in user is actually a parent
-    if (result.user.role !== 'PARENT') {
-      throw new UnauthorizedException('Invalid credentials for parent login');
-    }
-
+    if (result.user.role !== 'PARENT') throw new UnauthorizedException('Invalid credentials for parent login');
     this.setCookie(res, result.accessToken);
-    return {
-      message: 'Parent login successful',
-      data: { user: result.user, school: result.school },
-    };
+    return { message: 'Parent login successful', data: { user: result.user, school: result.school } };
   }
 
   @Get('my-features')
@@ -65,12 +46,62 @@ export class AdminAuthController {
 
   @Get('logout')
   logout(@Res({ passthrough: true }) res: Response) {
-    res.cookie('Authentication', '', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      expires: new Date(0),
-    });
+    res.cookie('Authentication', '', { httpOnly: true, secure: true, sameSite: 'none', expires: new Date(0) });
     return { message: 'Logged out successfully' };
+  }
+
+  // ── Forgot / Reset Password ──────────────────────────────────────────────
+
+  @Post('forgot-password')
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.adminAuthService.forgotPassword(dto);
+  }
+
+  @Post('reset-password')
+  resetPassword(@Body() dto: ResetPasswordDto, @Query('school') schoolCode: string) {
+    return this.adminAuthService.resetPassword(dto, schoolCode);
+  }
+
+  // ── Change Own Password ──────────────────────────────────────────────────
+
+  @Patch('change-password')
+  @ApiCookieAuth('Authentication')
+  @UseGuards(JwtAuthGuard)
+  changePassword(@CurrentUser() user: CurrentUserPayload, @Body() dto: ChangePasswordDto) {
+    return this.adminAuthService.changePassword(user, dto);
+  }
+
+  // ── Admin Change Password for Staff/Teacher/Student ─────────────────────
+
+  @Patch('admin/change-password')
+  @ApiCookieAuth('Authentication')
+  @UseGuards(JwtAuthGuard)
+  adminChangePassword(@CurrentUser() user: CurrentUserPayload, @Body() dto: AdminChangePasswordDto) {
+    return this.adminAuthService.adminChangePassword(user, dto);
+  }
+
+  // ── Dashboard Stats ──────────────────────────────────────────────────────
+
+  @Get('dashboard/stats')
+  @ApiCookieAuth('Authentication')
+  @UseGuards(JwtAuthGuard)
+  getDashboardStats(@CurrentUser() user: CurrentUserPayload) {
+    return this.adminAuthService.getDashboardStats(user);
+  }
+
+  // ── Profile ──────────────────────────────────────────────────────────────
+
+  @Get('profile')
+  @ApiCookieAuth('Authentication')
+  @UseGuards(JwtAuthGuard)
+  getProfile(@CurrentUser() user: CurrentUserPayload) {
+    return this.adminAuthService.getProfile(user);
+  }
+
+  @Patch('profile')
+  @ApiCookieAuth('Authentication')
+  @UseGuards(JwtAuthGuard)
+  updateProfile(@CurrentUser() user: CurrentUserPayload, @Body() body: Record<string, any>) {
+    return this.adminAuthService.updateProfile(user, body);
   }
 }

@@ -66,17 +66,33 @@ export class ClassesService {
         order: { createdAt: 'DESC' }, // Naye classes pehle dikhenge
       });
 
-      // TypeORM simple-array bug fix (cleaning '[]', '""')
+      // TypeORM simple-array bug fix
+      // When seed inserts Postgres array literals like {"A","B"}, TypeORM reads them back
+      // as comma-split strings: ['{"A"', '"B"}'] or ['{A', 'B}'] etc.
+      const parseSimpleArray = (arr: string[]): string[] => {
+        if (!arr || arr.length === 0) return [];
+
+        // Join all elements and check if the whole thing looks like a Postgres array literal
+        const joined = arr.join(',');
+        if (joined.includes('{') || joined.includes('}')) {
+          // Strip all { } " characters and split by comma
+          return joined
+            .replace(/[{}"]/g, '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+
+        // Normal simple-array: just clean up any stray quotes
+        return arr
+          .map((s) => s.replace(/^["']|["']$/g, '').trim())
+          .filter((s) => s && s !== '[]' && s !== '""' && s !== "''");
+      };
+
       const cleanClasses = classes.map((c) => ({
         ...c,
-        sections:
-          c.sections?.filter(
-            (s) => s && s.trim() !== '' && s !== '[]' && s !== '""',
-          ) || [],
-        subjects:
-          c.subjects?.filter(
-            (sub) => sub && sub.trim() !== '' && sub !== '[]' && sub !== '""',
-          ) || [],
+        sections: parseSimpleArray(c.sections || []),
+        subjects: parseSimpleArray(c.subjects || []),
       }));
 
       return { success: true, data: cleanClasses };

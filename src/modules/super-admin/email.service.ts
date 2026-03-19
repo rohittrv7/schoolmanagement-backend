@@ -24,6 +24,33 @@ export class EmailService {
     });
   }
 
+  async sendPasswordResetEmail(to: string, resetLink: string) {
+    const subject = 'Password Reset Request - SchoolSync';
+    const from = this.configService.get<string>('MAIL_FROM');
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
+        <h2 style="color: #333; text-align: center;">SchoolSync</h2>
+        <div style="background-color: #f9f9f9; padding: 20px; border-radius: 10px;">
+          <p style="color: #666;">Hello,</p>
+          <p style="color: #666;">We received a request to reset your password. Click the button below to reset it.</p>
+          <div style="text-align: center; margin: 30px 0;">
+            <a href="${resetLink}" style="background-color: #4F46E5; color: white; padding: 12px 30px; border-radius: 6px; text-decoration: none; font-weight: bold;">Reset Password</a>
+          </div>
+          <p style="color: #999; font-size: 13px;">This link expires in 1 hour. If you didn't request this, ignore this email.</p>
+        </div>
+      </div>
+    `;
+
+    try {
+      await this.transporter.sendMail({ from, to, subject, html });
+      this.logger.log(`Password reset email sent to ${to}`);
+    } catch (error) {
+      const err = error as Error;
+      this.logger.error(`Failed to send reset email to ${to}`, err.stack);
+    }
+  }
+
   async sendPasswordEmail(to: string, password: string) {
     const subject = 'Your AnG Club Account Password';
     const from = this.configService.get<string>('MAIL_FROM');

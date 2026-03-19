@@ -5,7 +5,6 @@ import { Student } from '../students/entities/student.entity';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
 import { MarkAttendanceDto } from './dto/create-attendance.dto';
 import { UserRole } from 'src/common/enums/user-role.enum';
-import { Teacher } from '../teachers/entities/teacher.entity';
 
 export interface StudentRecord {
   id: string;
@@ -24,7 +23,7 @@ interface RawClassRecord {
 }
 
 // 👇 FIX 3: Dropdown array ke items ko type diya
-interface DropdownItem {
+export interface DropdownItem {
   classId: string;
   section: string;
   value: string;
@@ -87,36 +86,22 @@ export class AttendanceService {
       }
 
       // ---------------------------------------------------------
-      // SCENARIO 2: Agar TEACHER login hai (Show Only Profile Assigned)
+      // SCENARIO 2: Agar TEACHER login hai (Show Only Schedule-Assigned Classes)
       // ---------------------------------------------------------
       const teacherId = String(user.id);
 
-      // 👇 FIX: Schedule table ke bajaye Teacher ki table se data le rahe hain!
-      const teacherRepo = tenantDataSource.getRepository(Teacher);
-      const teacher = await teacherRepo.findOne({
-        where: { id: teacherId, status: 'active' },
-        select: ['classes', 'sections'], // Sirf zaroori columns
-      });
+      // Schedule table se teacher ki actual assigned class+section combinations fetch karo
+      const scheduleRows: { classId: string; section: string }[] = await tenantDataSource.query(
+        `SELECT DISTINCT "classId", section FROM schedules WHERE "teacherId" = $1 AND status = 'active'`,
+        [teacherId],
+      );
 
-      const formattedDropdown: any[] = [];
-
-      if (teacher) {
-        // TypeORM findOne use karne par simple-array automatically array ban jata hai
-        const assignedClasses = teacher.classes || [];
-        const assignedSections = teacher.sections || [];
-
-        // Teacher ki assigned classes aur sections ka Cross-Match (Combination)
-        assignedClasses.forEach((cls: string) => {
-          assignedSections.forEach((sec: string) => {
-            formattedDropdown.push({
-              classId: cls,
-              section: sec,
-              value: `${cls}|${sec}`,
-              label: `${cls} - ${sec}`,
-            });
-          });
-        });
-      }
+      const formattedDropdown: DropdownItem[] = scheduleRows.map((row) => ({
+        classId: row.classId,
+        section: row.section,
+        value: `${row.classId}|${row.section}`,
+        label: `${row.classId} - ${row.section}`,
+      }));
 
       return { success: true, data: formattedDropdown };
     } catch (error) {

@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
-import { AttendanceService } from './attendance.service';
+import { AttendanceService, DropdownItem } from './attendance.service';
 import { JwtAuthGuard } from 'src/common/guards/jwt-auth.guard';
 import { CurrentUser } from 'src/common/decorators/current-user.decorator';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
@@ -12,7 +12,7 @@ export class AttendanceController {
 
   // 1. TEACHER: Get Assigned Classes
   @Get('assigned-classes')
-  getAssignedClasses(@CurrentUser() user: CurrentUserPayload) {
+  getAssignedClasses(@CurrentUser() user: CurrentUserPayload): Promise<{ success: boolean; data: DropdownItem[] }> {
     return this.attendanceService.getAssignedClasses(user);
   }
 

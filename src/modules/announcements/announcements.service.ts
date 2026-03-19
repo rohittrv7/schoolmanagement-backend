@@ -11,11 +11,15 @@ import { UpdateAnnouncementDto } from './dto/update-announcement.dto';
 import { TenantConnectionService } from '../../core/database/tenant-connection.service';
 import { Announcement } from './entities/announcement.entity';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
+import { NotificationsGateway } from '../notifications/notifications.gateway';
+import { PushService } from '../notifications/push.service';
 
 @Injectable()
 export class AnnouncementsService {
   constructor(
     private readonly tenantConnectionService: TenantConnectionService,
+    private readonly notificationsGateway: NotificationsGateway,
+    private readonly pushService: PushService,
   ) {}
 
   // ==========================================
@@ -32,6 +36,32 @@ export class AnnouncementsService {
 
       const newAnnouncement = announcementRepo.create(dto);
       const savedAnnouncement = await announcementRepo.save(newAnnouncement);
+
+      // Broadcast real-time notification to all connected users (socket)
+      this.notificationsGateway.broadcast('announcement', {
+        id: savedAnnouncement.id,
+        title: savedAnnouncement.title,
+        message: savedAnnouncement.message,
+        type: savedAnnouncement.type,
+        targetAudience: savedAnnouncement.targetAudience,
+        createdAt: savedAnnouncement.createdAt,
+      });
+
+      // Web Push — sends to all subscribed devices (shows in status bar like WhatsApp)
+      const typeIcon: Record<string, string> = {
+        Event: '🎉', Exam: '📝', Holiday: '🏖️', General: '📢',
+      };
+      const icon = typeIcon[savedAnnouncement.type] ?? '📢';
+      this.pushService.broadcastPush({
+        title: `${icon} ${savedAnnouncement.title}`,
+        body: savedAnnouncement.message.slice(0, 150),
+        tag: `announcement-${savedAnnouncement.id}`,
+        url: '/notices',
+        data: {
+          type: savedAnnouncement.type,
+          targetAudience: savedAnnouncement.targetAudience,
+        },
+      }).catch((err) => console.error('[Push] Broadcast failed:', err));
 
       return {
         success: true,
@@ -168,6 +198,14 @@ export class AnnouncementsService {
 
       const queryBuilder = announcementRepo
         .createQueryBuilder('notice')
+        .select([
+          'notice.id',
+          'notice.title',
+          'notice.message',
+          'notice.type',
+          'notice.targetAudience',
+          'notice.createdAt',
+        ])
         .where('notice.status = :status', { status: 'active' });
 
       // Agar user ADMIN nahi hai, toh Role-Based filtering
@@ -187,7 +225,7 @@ export class AnnouncementsService {
         });
       }
 
-      queryBuilder.orderBy('notice.createdAt', 'DESC');
+      queryBuilder.orderBy('notice.createdAt', 'DESC').take(20);
 
       // Database se raw data nikalenge
       const rawNotices = await queryBuilder.getMany();

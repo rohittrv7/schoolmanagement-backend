@@ -1,5 +1,6 @@
-import { IsString, IsDateString, IsArray, IsOptional } from 'class-validator';
+import { IsString, IsDateString, IsArray, IsOptional, IsNumber, Min } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 
 export class AssignFeeDto {
   @ApiProperty()
@@ -18,6 +19,13 @@ export class AssignFeeDto {
   @IsOptional()
   @IsString()
   term?: string;
+
+  @ApiProperty({ required: false, description: 'Discount amount in rupees' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  discountAmount?: number;
 }
 
 export class BulkAssignFeeDto {

@@ -69,4 +69,38 @@ export class PushService implements OnModuleInit {
   getVapidPublicKey() {
     return process.env.VAPID_PUBLIC_KEY;
   }
+
+  /** Send push to ALL subscribed users (for announcements) */
+  async broadcastPush(payload: {
+    title: string;
+    body: string;
+    icon?: string;
+    tag?: string;
+    url?: string;
+    data?: any;
+  }) {
+    const allEntries = Array.from(pushSubscriptions.entries());
+    const allSubs: { userId: string; sub: webpush.PushSubscription }[] = [];
+    for (const [userId, subs] of allEntries) {
+      for (const sub of subs) {
+        allSubs.push({ userId, sub });
+      }
+    }
+
+    const results = await Promise.allSettled(
+      allSubs.map(({ sub }) =>
+        webpush.sendNotification(sub, JSON.stringify(payload)),
+      ),
+    );
+
+    // Clean up expired subscriptions
+    results.forEach((result, i) => {
+      if (
+        result.status === 'rejected' &&
+        (result.reason?.statusCode === 410 || result.reason?.statusCode === 404)
+      ) {
+        this.removeSubscription(allSubs[i].userId, allSubs[i].sub.endpoint);
+      }
+    });
+  }
 }

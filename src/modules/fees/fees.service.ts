@@ -213,7 +213,7 @@ export class FeesService {
         studentId: dto.studentId,
         schoolId: user.schoolId,
         feeStructureId: dto.feeStructureId,
-        totalAmount: feeStructure.totalAmount,
+        totalAmount: feeStructure.totalAmount - (dto.discountAmount ?? 0),
         dueDate: new Date(dto.dueDate),
         academicYear: feeStructure.academicYear,
         term: dto.term,
@@ -406,6 +406,19 @@ export class FeesService {
     dto: ApprovePaymentDto,
   ) {
     try {
+      // Hard guard — extract real UUID from any format
+      let safePaymentId = String(paymentId);
+      // Handle JSON-stringified object like '{"id":"uuid","..."}'
+      if (safePaymentId.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(safePaymentId);
+          safePaymentId = parsed.id ?? safePaymentId;
+        } catch { /* not valid JSON, leave as-is */ }
+      }
+      if (!safePaymentId || safePaymentId === '[object Object]' || safePaymentId === 'undefined' || safePaymentId === 'null') {
+        throw new BadRequestException('Invalid payment ID');
+      }
+
       const tenantDataSource =
         await this.tenantConnectionService.getTenantDataSource(
           user.email,
@@ -413,97 +426,68 @@ export class FeesService {
         );
 
       const result = await tenantDataSource.transaction(
-        async (transactionalEntityManager) => {
-          const paymentSubmissionRepo =
-            transactionalEntityManager.getRepository(PaymentSubmission);
-          const feeRecordRepo =
-            transactionalEntityManager.getRepository(FeeRecord);
-          const feeReceiptRepo =
-            transactionalEntityManager.getRepository(FeeReceipt);
-          const feeStructureRepo =
-            transactionalEntityManager.getRepository(FeeStructure);
+        async (em) => {
+          const paymentRepo = em.getRepository(PaymentSubmission);
+          const feeRecordRepo = em.getRepository(FeeRecord);
+          const feeReceiptRepo = em.getRepository(FeeReceipt);
+          const feeStructureRepo = em.getRepository(FeeStructure);
+          const studentRepo = em.getRepository(Student);
 
-          // Get payment submission with relations
-          const payment = await paymentSubmissionRepo.findOne({
-            where: { id: paymentId },
-            relations: ['feeRecord', 'feeRecord.feeStructure'],
-          });
-          if (!payment) {
-            throw new NotFoundException('Payment submission not found');
-          }
+          // Load payment
+          const payment = await paymentRepo.findOne({ where: { id: safePaymentId } });
+          if (!payment) throw new NotFoundException('Payment submission not found');
+          if (payment.status !== 'pending') throw new ConflictException('Payment already processed');
 
-          if (payment.status !== 'pending') {
-            throw new ConflictException('Payment already processed');
-          }
+          // Load fee record
+          const feeRecord = await feeRecordRepo.findOne({ where: { id: payment.feeRecordId } });
+          if (!feeRecord) throw new NotFoundException('Fee record not found');
 
-          // Get fee record and fee structure
-          const feeRecord = await feeRecordRepo.findOne({
-            where: { id: payment.feeRecordId },
-            relations: ['feeStructure'],
-          });
-          if (!feeRecord) {
-            throw new NotFoundException('Fee record not found');
-          }
+          // Load fee structure separately (avoid nested relation issues in transactions)
+          const feeStructure = await feeStructureRepo.findOne({ where: { id: feeRecord.feeStructureId } });
+          if (!feeStructure) throw new NotFoundException('Fee structure not found');
 
-          const feeStructure = feeRecord.feeStructure;
-          if (!feeStructure) {
-            throw new NotFoundException('Fee structure not found');
-          }
+          // Load student
+          const student = await studentRepo.findOne({ where: { id: payment.studentId } });
+          if (!student) throw new NotFoundException('Student not found');
 
-          // Generate unique receipt number
+          // Generate receipt number
           const receiptNumber = this.receiptGenerationService.generateReceiptNumber();
 
-          // Update payment submission
+          // Update payment — cast to numbers to avoid string concatenation from Postgres decimals
           payment.status = 'approved';
           payment.approvedBy = user.id;
           payment.approvedAt = new Date();
           payment.receiptNumber = receiptNumber;
-          if (dto.notes) {
-            payment.notes = dto.notes;
-          }
+          if (dto.notes) payment.notes = dto.notes;
+          await paymentRepo.save(payment);
 
-          await paymentSubmissionRepo.save(payment);
+          // Update fee record amounts — always parse as float
+          const prevPaid = parseFloat(feeRecord.paidAmount as any) || 0;
+          const payAmt = parseFloat(payment.amount as any) || 0;
+          const lateFeeAmt = parseFloat(payment.lateFeeAmount as any) || 0;
+          const totalAmt = parseFloat(feeRecord.totalAmount as any) || 0;
+          const prevLateFee = parseFloat(feeRecord.lateFeeAmount as any) || 0;
 
-          // Update fee record
-          feeRecord.paidAmount += payment.amount;
-          feeRecord.lateFeeAmount += payment.lateFeeAmount;
-          if (feeRecord.paidAmount >= feeRecord.totalAmount) {
-            feeRecord.status = 'paid';
-          } else {
-            feeRecord.status = 'partially_paid';
-          }
+          feeRecord.paidAmount = prevPaid + payAmt;
+          feeRecord.lateFeeAmount = prevLateFee + lateFeeAmt;
+          feeRecord.status = feeRecord.paidAmount >= totalAmt ? 'paid' : 'partially_paid';
           await feeRecordRepo.save(feeRecord);
 
-          // Prepare receipt data
-          // TODO: Fetch actual student and school data from database
-          const studentData = {
-            name: 'Student Name', // TODO: Get from student entity
-            className: 'Class', // TODO: Get from student entity
-            rollNumber: 'Roll No', // TODO: Get from student entity
-          };
-
-          const schoolData = {
-            name: 'School Name', // TODO: Get from school entity
-            address: 'School Address',
-            phone: 'School Phone',
-            email: 'School Email',
-          };
-
+          // Generate receipt HTML as the "URL" (base64 encoded for inline viewing)
           const receiptData = await this.receiptGenerationService.prepareReceiptData(
             payment,
             feeRecord,
             feeStructure,
-            studentData,
-            schoolData,
-            'Admin', // TODO: Fetch actual approver name from user entity
+            { name: student.name, className: student.classId, rollNumber: student.rollNo },
+            { name: 'RSK Global School', address: '', phone: '', email: '' },
+            user.email,
           );
+          const receiptHtml = this.receiptGenerationService.generateReceiptHTML(receiptData);
+          const receiptUrl = `data:text/html;base64,${Buffer.from(receiptHtml).toString('base64')}`;
 
-          // Generate receipt PDF
-          const receiptUrl = await this.receiptGenerationService.generateReceipt(receiptData);
-
-          // Update payment submission with receipt URL
+          // Update payment with receipt URL
           payment.receiptUrl = receiptUrl;
-          await paymentSubmissionRepo.save(payment);
+          await paymentRepo.save(payment);
 
           // Create receipt record
           const receipt = feeReceiptRepo.create({
@@ -512,12 +496,12 @@ export class FeesService {
             studentId: payment.studentId,
             schoolId: payment.schoolId,
             receiptData: {
-              studentName: studentData.name,
-              className: studentData.className,
+              studentName: student.name,
+              className: student.classId,
               feeType: feeStructure.name,
-              amount: payment.amount,
-              lateFee: payment.lateFeeAmount,
-              totalPaid: payment.amount + payment.lateFeeAmount,
+              amount: payAmt,
+              lateFee: lateFeeAmt,
+              totalPaid: payAmt + lateFeeAmt,
               paymentDate: payment.createdAt,
               receiptDate: new Date(),
             },
@@ -536,12 +520,7 @@ export class FeesService {
         receipt: result.receipt,
       };
     } catch (error) {
-      if (
-        error instanceof NotFoundException ||
-        error instanceof ConflictException
-      ) {
-        throw error;
-      }
+      if (error instanceof NotFoundException || error instanceof ConflictException) throw error;
       console.error('Approve Payment Error:', error);
       throw new InternalServerErrorException('Failed to approve payment');
     }
@@ -621,6 +600,44 @@ export class FeesService {
     }
   }
 
+  async getPaymentHistory(user: CurrentUserPayload, studentId: string) {
+    try {
+      const tenantDataSource =
+        await this.tenantConnectionService.getTenantDataSource(
+          user.email,
+          user.dbUrl,
+        );
+      const paymentSubmissionRepo = tenantDataSource.getRepository(PaymentSubmission);
+      const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+
+      const submissions = await paymentSubmissionRepo.find({
+        where: { studentId },
+        order: { createdAt: 'DESC' },
+      });
+
+      // Enrich with fee record + fee structure
+      const feeRecordIds = [...new Set(submissions.map((s) => s.feeRecordId))];
+      const feeRecords = feeRecordIds.length > 0
+        ? await feeRecordRepo.find({
+            where: feeRecordIds.map((id) => ({ id })),
+            relations: ['feeStructure'],
+          })
+        : [];
+      const feeRecordMap = new Map(feeRecords.map((r) => [r.id, r]));
+
+      const enriched = submissions.map((s) => ({
+        ...s,
+        submittedAt: s.createdAt,
+        feeRecord: feeRecordMap.get(s.feeRecordId),
+      }));
+
+      return { success: true, submissions: enriched };
+    } catch (error) {
+      console.error('Get Payment History Error:', error);
+      throw new InternalServerErrorException('Failed to get payment history');
+    }
+  }
+
   async getPendingPayments(user: CurrentUserPayload) {
     try {
       const tenantDataSource =
@@ -630,16 +647,109 @@ export class FeesService {
         );
       const paymentSubmissionRepo =
         tenantDataSource.getRepository(PaymentSubmission);
+      const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const feeStructureRepo = tenantDataSource.getRepository(FeeStructure);
+      const studentRepo = tenantDataSource.getRepository(Student);
 
-      const payments = await paymentSubmissionRepo.find({
-        where: { schoolId: user.schoolId, status: 'pending' },
-        relations: ['feeRecord'],
-        order: { createdAt: 'DESC' },
+      // Use QueryBuilder with explicit selects to avoid TypeORM proxy id corruption
+      const rawPayments = await paymentSubmissionRepo
+        .createQueryBuilder('ps')
+        .select([
+          'ps.id',
+          'ps.feeRecordId',
+          'ps.studentId',
+          'ps.schoolId',
+          'ps.amount',
+          'ps.lateFeeAmount',
+          'ps.paymentProofUrl',
+          'ps.status',
+          'ps.rejectionReason',
+          'ps.approvedBy',
+          'ps.approvedAt',
+          'ps.receiptUrl',
+          'ps.receiptNumber',
+          'ps.notes',
+          'ps.createdAt',
+          'ps.updatedAt',
+        ])
+        .where('ps.schoolId = :schoolId', { schoolId: user.schoolId })
+        .andWhere('ps.status = :status', { status: 'pending' })
+        .orderBy('ps.createdAt', 'DESC')
+        .getMany();
+
+      if (rawPayments.length === 0) {
+        return { success: true, payments: [] };
+      }
+
+      // Batch fetch related data separately
+      const feeRecordIds = [...new Set(rawPayments.map((p) => p.feeRecordId))];
+      const feeRecords = feeRecordIds.length > 0
+        ? await feeRecordRepo.find({ where: feeRecordIds.map((id) => ({ id })) })
+        : [];
+      const feeRecordMap = new Map(feeRecords.map((r) => [r.id, r]));
+
+      const feeStructureIds = [...new Set(feeRecords.map((r) => r.feeStructureId).filter(Boolean))];
+      const feeStructures = feeStructureIds.length > 0
+        ? await feeStructureRepo.find({ where: feeStructureIds.map((id) => ({ id })) })
+        : [];
+      const feeStructureMap = new Map(feeStructures.map((s) => [s.id, s]));
+
+      const studentIds = [...new Set(rawPayments.map((p) => p.studentId))];
+      const students = studentIds.length > 0 ? await studentRepo.findByIds(studentIds) : [];
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+
+      const enriched = rawPayments.map((p) => {
+        const feeRecord = feeRecordMap.get(p.feeRecordId);
+        const feeStructure = feeRecord ? feeStructureMap.get(feeRecord.feeStructureId) : undefined;
+        const student = studentMap.get(p.studentId);
+        return {
+          id: String(p.id),
+          feeRecordId: String(p.feeRecordId),
+          studentId: String(p.studentId),
+          schoolId: String(p.schoolId),
+          amount: p.amount,
+          lateFeeAmount: p.lateFeeAmount,
+          paymentProofUrl: p.paymentProofUrl,
+          status: p.status,
+          rejectionReason: p.rejectionReason,
+          approvedBy: p.approvedBy,
+          approvedAt: p.approvedAt,
+          receiptUrl: p.receiptUrl,
+          receiptNumber: p.receiptNumber,
+          notes: p.notes,
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+          submittedAt: p.createdAt,
+          feeRecord: feeRecord
+            ? {
+                id: String(feeRecord.id),
+                studentId: String(feeRecord.studentId),
+                feeStructureId: String(feeRecord.feeStructureId),
+                totalAmount: feeRecord.totalAmount,
+                paidAmount: feeRecord.paidAmount,
+                dueDate: feeRecord.dueDate,
+                status: feeRecord.status,
+                academicYear: feeRecord.academicYear,
+                term: feeRecord.term,
+                feeStructure: feeStructure
+                  ? {
+                      id: String(feeStructure.id),
+                      name: feeStructure.name,
+                      feeTypes: feeStructure.feeTypes,
+                      totalAmount: feeStructure.totalAmount,
+                    }
+                  : undefined,
+                student: student
+                  ? { id: String(student.id), name: student.name, class: student.classId, rollNo: student.rollNo }
+                  : undefined,
+              }
+            : undefined,
+        };
       });
 
       return {
         success: true,
-        payments,
+        payments: enriched,
       };
     } catch (error) {
       console.error('Get Pending Payments Error:', error);
@@ -662,6 +772,7 @@ export class FeesService {
           user.dbUrl,
         );
       const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const studentRepo = tenantDataSource.getRepository(Student);
 
       const where: any = { schoolId: user.schoolId };
       if (filters.status) where.status = filters.status;
@@ -672,7 +783,24 @@ export class FeesService {
         order: { createdAt: 'DESC' },
       });
 
-      return { success: true, feeRecords };
+      // Batch fetch students and attach to records
+      const uniqueStudentIds = [...new Set(feeRecords.map((r) => r.studentId))];
+      const students = uniqueStudentIds.length > 0
+        ? await studentRepo.findByIds(uniqueStudentIds)
+        : [];
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+
+      const enrichedRecords = feeRecords.map((r) => {
+        const student = studentMap.get(r.studentId);
+        return {
+          ...r,
+          student: student
+            ? { id: student.id, name: student.name, class: student.classId, rollNo: student.rollNo }
+            : undefined,
+        };
+      });
+
+      return { success: true, feeRecords: enrichedRecords };
     } catch (error) {
       console.error('Get Fee Records Error:', error);
       throw new InternalServerErrorException('Failed to get fee records');
@@ -694,21 +822,102 @@ export class FeesService {
           user.dbUrl,
         );
       const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const paymentSubmissionRepo = tenantDataSource.getRepository(PaymentSubmission);
+      const studentRepo = tenantDataSource.getRepository(Student);
 
       const records = await feeRecordRepo.find({
         where: { schoolId: user.schoolId },
         relations: ['feeStructure'],
       });
 
-      const totalCollected = records.reduce((sum, r) => sum + (r.paidAmount || 0), 0);
+      // Collect approved payment amounts per feeRecordId
+      const approvedPaymentsAll = await paymentSubmissionRepo.find({
+        where: { schoolId: user.schoolId, status: 'approved' },
+      });
+      const approvedByRecord = new Map<string, number>();
+      for (const p of approvedPaymentsAll) {
+        const prev = approvedByRecord.get(p.feeRecordId) ?? 0;
+        approvedByRecord.set(p.feeRecordId, prev + (parseFloat(p.amount as any) || 0));
+      }
+
+      const totalCollected = approvedPaymentsAll.reduce((sum, p) => sum + (parseFloat(p.amount as any) || 0), 0);
       const totalPending = records
         .filter((r) => r.status !== 'paid')
-        .reduce((sum, r) => sum + (r.totalAmount - (r.paidAmount || 0)), 0);
+        .reduce((sum, r) => {
+          const collected = approvedByRecord.get(r.id) ?? 0;
+          return sum + Math.max(0, (parseFloat(r.totalAmount as any) || 0) - collected);
+        }, 0);
       const totalOverdue = records
         .filter((r) => r.status === 'overdue' || (r.status !== 'paid' && new Date() > r.dueDate))
-        .reduce((sum, r) => sum + (r.totalAmount - (r.paidAmount || 0)), 0);
-      const totalAmount = records.reduce((sum, r) => sum + r.totalAmount, 0);
+        .reduce((sum, r) => {
+          const collected = approvedByRecord.get(r.id) ?? 0;
+          return sum + Math.max(0, (parseFloat(r.totalAmount as any) || 0) - collected);
+        }, 0);
+      const totalAmount = records.reduce((sum, r) => sum + (parseFloat(r.totalAmount as any) || 0), 0);
       const collectionPercentage = totalAmount > 0 ? Math.round((totalCollected / totalAmount) * 100) : 0;
+
+      // Batch fetch all unique students referenced in fee records
+      const uniqueStudentIds = [...new Set(records.map((r) => r.studentId))];
+      const students = uniqueStudentIds.length > 0
+        ? await studentRepo.findByIds(uniqueStudentIds)
+        : [];
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+
+      // classWiseBreakdown: group by classId
+      const classMap = new Map<string, { totalAmount: number; collectedAmount: number }>();
+      for (const record of records) {
+        const student = studentMap.get(record.studentId);
+        const classKey = student ? `${student.classId}${student.section ? '-' + student.section : ''}` : 'Unknown';
+        const existing = classMap.get(classKey) ?? { totalAmount: 0, collectedAmount: 0 };
+        existing.totalAmount += parseFloat(record.totalAmount as any) || 0;
+        existing.collectedAmount += approvedByRecord.get(record.id) ?? 0;
+        classMap.set(classKey, existing);
+      }
+      const classWiseBreakdown = Array.from(classMap.entries())
+        .map(([className, data]) => ({
+          className,
+          totalAmount: data.totalAmount,
+          collectedAmount: data.collectedAmount,
+          pendingAmount: data.totalAmount - data.collectedAmount,
+          collectionPercentage: data.totalAmount > 0
+            ? Math.round((data.collectedAmount / data.totalAmount) * 100)
+            : 0,
+        }))
+        .sort((a, b) => b.collectionPercentage - a.collectionPercentage);
+
+      // defaulters: overdue/pending/partially_paid with dueDate < now
+      const now = new Date();
+      const defaulterRecords = records.filter(
+        (r) =>
+          ['pending', 'partially_paid', 'overdue'].includes(r.status) &&
+          r.dueDate &&
+          new Date(r.dueDate) < now,
+      );
+      const defaulters = defaulterRecords.map((r) => {
+        const student = studentMap.get(r.studentId);
+        const dueDate = new Date(r.dueDate);
+        const daysPastDue = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
+        return {
+          studentId: r.studentId,
+          studentName: student?.name ?? 'Unknown',
+          class: student ? `${student.classId}${student.section ? '-' + student.section : ''}` : 'Unknown',
+          totalDue: r.totalAmount - (r.paidAmount || 0),
+          overdueAmount: r.totalAmount - (r.paidAmount || 0),
+          daysPastDue,
+        };
+      });
+
+      // paymentTrend: approved payments grouped by date
+      const trendMap = new Map<string, number>();
+      for (const p of approvedPaymentsAll) {
+        const dateStr = new Date(p.createdAt).toISOString().split('T')[0];
+        if (filters.startDate && dateStr < filters.startDate) continue;
+        if (filters.endDate && dateStr > filters.endDate) continue;
+        trendMap.set(dateStr, (trendMap.get(dateStr) ?? 0) + (parseFloat(p.amount as any) || 0));
+      }
+      const paymentTrend = Array.from(trendMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, amount]) => ({ date, amount }));
 
       return {
         success: true,
@@ -718,6 +927,9 @@ export class FeesService {
           totalOverdue,
           collectionPercentage,
           totalRecords: records.length,
+          classWiseBreakdown,
+          defaulters,
+          paymentTrend,
         },
       };
     } catch (error) {
@@ -733,17 +945,105 @@ export class FeesService {
   ) {
     try {
       const reportData = await this.getFeeReport(user, filters);
+      const r = reportData.report;
+
       if (format === 'csv') {
-        const csv = [
+        const rows: string[] = [
+          'Fee Collection Report',
+          `Generated On,${new Date().toLocaleDateString('en-IN')}`,
+          '',
+          'Summary',
           'Metric,Value',
-          `Total Collected,${reportData.report.totalCollected}`,
-          `Total Pending,${reportData.report.totalPending}`,
-          `Total Overdue,${reportData.report.totalOverdue}`,
-          `Collection Percentage,${reportData.report.collectionPercentage}%`,
-        ].join('\n');
-        return { success: true, data: csv, format };
+          `Total Collected,₹${r.totalCollected.toLocaleString()}`,
+          `Total Pending,₹${r.totalPending.toLocaleString()}`,
+          `Total Overdue,₹${r.totalOverdue.toLocaleString()}`,
+          `Collection Rate,${r.collectionPercentage}%`,
+          '',
+          'Class-wise Breakdown',
+          'Class,Total Amount,Collected,Pending,Collection %',
+          ...r.classWiseBreakdown.map(c =>
+            `${c.className},₹${c.totalAmount.toLocaleString()},₹${c.collectedAmount.toLocaleString()},₹${c.pendingAmount.toLocaleString()},${c.collectionPercentage}%`
+          ),
+          '',
+          'Defaulters',
+          'Student Name,Class,Total Due,Overdue Amount,Days Past Due',
+          ...r.defaulters.map(d =>
+            `${d.studentName},${d.class},₹${d.totalDue.toLocaleString()},₹${d.overdueAmount.toLocaleString()},${d.daysPastDue}`
+          ),
+        ];
+        return { data: rows.join('\n'), format };
       }
-      return { success: true, data: reportData.report, format };
+
+      // PDF — generate HTML and return as Buffer
+      const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8"/>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
+    h1 { font-size: 22px; margin-bottom: 4px; }
+    .sub { color: #666; font-size: 13px; margin-bottom: 24px; }
+    h2 { font-size: 16px; margin: 20px 0 8px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+    .summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px 20px; min-width: 140px; }
+    .card .label { font-size: 11px; color: #888; }
+    .card .value { font-size: 18px; font-weight: bold; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { background: #f5f5f5; text-align: left; padding: 8px 12px; font-weight: 600; }
+    td { padding: 8px 12px; border-bottom: 1px solid #eee; }
+    .green { color: #16a34a; }
+    .red { color: #dc2626; }
+    .bar-wrap { background: #eee; border-radius: 4px; height: 6px; width: 100px; display: inline-block; vertical-align: middle; }
+    .bar { background: #2563eb; height: 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Fee Collection Report</h1>
+  <div class="sub">Generated on ${new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</div>
+
+  <h2>Summary</h2>
+  <div class="summary">
+    <div class="card"><div class="label">Total Collected</div><div class="value green">₹${r.totalCollected.toLocaleString()}</div></div>
+    <div class="card"><div class="label">Total Pending</div><div class="value red">₹${r.totalPending.toLocaleString()}</div></div>
+    <div class="card"><div class="label">Total Overdue</div><div class="value red">₹${r.totalOverdue.toLocaleString()}</div></div>
+    <div class="card"><div class="label">Collection Rate</div><div class="value">${r.collectionPercentage}%</div></div>
+  </div>
+
+  <h2>Class-wise Breakdown</h2>
+  <table>
+    <thead><tr><th>Class</th><th>Total</th><th>Collected</th><th>Pending</th><th>Rate</th><th>Progress</th></tr></thead>
+    <tbody>
+      ${r.classWiseBreakdown.map(c => `
+        <tr>
+          <td>${c.className}</td>
+          <td>₹${c.totalAmount.toLocaleString()}</td>
+          <td class="green">₹${c.collectedAmount.toLocaleString()}</td>
+          <td class="red">₹${c.pendingAmount.toLocaleString()}</td>
+          <td>${c.collectionPercentage}%</td>
+          <td><span class="bar-wrap"><span class="bar" style="width:${c.collectionPercentage}px"></span></span></td>
+        </tr>`).join('')}
+    </tbody>
+  </table>
+
+  ${r.defaulters.length > 0 ? `
+  <h2>Defaulters (${r.defaulters.length})</h2>
+  <table>
+    <thead><tr><th>Student</th><th>Class</th><th>Total Due</th><th>Overdue</th><th>Days Past Due</th></tr></thead>
+    <tbody>
+      ${r.defaulters.map(d => `
+        <tr>
+          <td>${d.studentName}</td>
+          <td>${d.class}</td>
+          <td class="red">₹${d.totalDue.toLocaleString()}</td>
+          <td class="red">₹${d.overdueAmount.toLocaleString()}</td>
+          <td>${d.daysPastDue} days</td>
+        </tr>`).join('')}
+    </tbody>
+  </table>` : ''}
+</body>
+</html>`;
+
+      return { data: Buffer.from(html, 'utf8'), format };
     } catch (error) {
       console.error('Export Fee Report Error:', error);
       throw new InternalServerErrorException('Failed to export fee report');

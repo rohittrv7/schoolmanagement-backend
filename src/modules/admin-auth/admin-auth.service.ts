@@ -2,20 +2,25 @@ import {
   Injectable,
   UnauthorizedException,
   InternalServerErrorException,
+  NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 
 import { School } from '../super-admin/entities/school.entity';
 import { TenantConnectionService } from 'src/core/database/tenant-connection.service';
 import { EncryptionTransformer } from 'src/core/database/encryption.transformer';
 import { CurrentUserPayload } from 'src/common/interfaces/current-user.interface';
 import { UniversalLoginDto } from './dto/admin-login.dto';
+import { ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, AdminChangePasswordDto } from './dto/forgot-password.dto';
 import { UserRole } from 'src/common/enums/user-role.enum';
 import { NotificationsGateway } from '../notifications/notifications.gateway';
 import { PushService } from '../notifications/push.service';
+import { EmailService } from '../super-admin/email.service';
 
 // Raw query se aane wale data ka structure define kiya
 export interface TenantUserRecord {
@@ -42,6 +47,7 @@ export class AdminAuthService {
     private readonly tenantConnectionService: TenantConnectionService,
     private readonly notificationsGateway: NotificationsGateway,
     private readonly pushService: PushService,
+    private readonly emailService: EmailService,
   ) {}
 
   async loginUniversal(dto: UniversalLoginDto) {
@@ -317,7 +323,6 @@ export class AdminAuthService {
           user.dbUrl,
         );
 
-      // Seedha Tenant DB se query chalegi
       const featuresData = (await tenantDataSource.query(
         `SELECT code FROM "tenant_features"`,
       )) as unknown as FeatureRow[];
@@ -335,5 +340,234 @@ export class AdminAuthService {
         'Could not retrieve your features from the school database.',
       );
     }
+  }
+
+  // ==========================================
+  // FORGOT PASSWORD
+  // ==========================================
+  async forgotPassword(dto: ForgotPasswordDto) {
+    const school = await this.schoolRepo
+      .createQueryBuilder('school')
+      .addSelect('school.dbUrl')
+      .where('school.schoolCode = :schoolCode', { schoolCode: dto.schoolCode })
+      .getOne();
+
+    if (!school) throw new NotFoundException('School not found');
+
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(school.email, school.dbUrl);
+
+    // Find user across all tables
+    const tables = [
+      { table: 'users', role: 'ADMIN' },
+      { table: 'staffs', role: 'STAFF' },
+      { table: 'teachers', role: 'TEACHER' },
+      { table: 'students', role: 'STUDENT' },
+    ];
+
+    let foundUser: any = null;
+    let foundTable = '';
+    for (const { table } of tables) {
+      const rows = await tenantDataSource.query(`SELECT id, email FROM "${table}" WHERE email = $1`, [dto.email]);
+      if (rows.length > 0) { foundUser = rows[0]; foundTable = table; break; }
+    }
+
+    if (!foundUser) {
+      // Don't reveal if user exists — return success anyway
+      return { success: true, message: 'If this email exists, a reset link has been sent.' };
+    }
+
+    // Generate reset token and store in tenant DB (expires in 1 hour)
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+
+    // Store token in a simple password_reset_tokens table (create if not exists)
+    await tenantDataSource.query(`
+      CREATE TABLE IF NOT EXISTS "password_reset_tokens" (
+        id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+        email VARCHAR NOT NULL,
+        "tableSource" VARCHAR NOT NULL,
+        token VARCHAR NOT NULL UNIQUE,
+        "expiresAt" TIMESTAMP NOT NULL,
+        used BOOLEAN DEFAULT false,
+        "createdAt" TIMESTAMP DEFAULT now()
+      )
+    `);
+
+    await tenantDataSource.query(
+      `INSERT INTO "password_reset_tokens" (email, "tableSource", token, "expiresAt") VALUES ($1, $2, $3, $4)`,
+      [dto.email, foundTable, token, expiresAt],
+    );
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const resetLink = `${frontendUrl}/reset-password?token=${token}&school=${dto.schoolCode}`;
+
+    await this.emailService.sendPasswordResetEmail(dto.email, resetLink);
+
+    return { success: true, message: 'If this email exists, a reset link has been sent.' };
+  }
+
+  // ==========================================
+  // RESET PASSWORD
+  // ==========================================
+  async resetPassword(dto: ResetPasswordDto, schoolCode: string) {
+    const school = await this.schoolRepo
+      .createQueryBuilder('school')
+      .addSelect('school.dbUrl')
+      .where('school.schoolCode = :schoolCode', { schoolCode })
+      .getOne();
+
+    if (!school) throw new NotFoundException('School not found');
+
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(school.email, school.dbUrl);
+
+    const rows = await tenantDataSource.query(
+      `SELECT * FROM "password_reset_tokens" WHERE token = $1 AND used = false AND "expiresAt" > now()`,
+      [dto.token],
+    );
+
+    if (rows.length === 0) throw new BadRequestException('Invalid or expired reset token');
+
+    const resetRecord = rows[0];
+    const hashedPassword = await bcrypt.hash(dto.newPassword, 10);
+
+    await tenantDataSource.query(
+      `UPDATE "${resetRecord.tableSource}" SET password = $1 WHERE email = $2`,
+      [hashedPassword, resetRecord.email],
+    );
+
+    await tenantDataSource.query(
+      `UPDATE "password_reset_tokens" SET used = true WHERE token = $1`,
+      [dto.token],
+    );
+
+    return { success: true, message: 'Password reset successfully' };
+  }
+
+  // ==========================================
+  // CHANGE OWN PASSWORD
+  // ==========================================
+  async changePassword(user: CurrentUserPayload, dto: ChangePasswordDto) {
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+
+    const tableMap: Record<string, string> = {
+      ADMIN: 'users', STAFF: 'staffs', TEACHER: 'teachers', STUDENT: 'students', PARENT: 'parents',
+    };
+    const table = tableMap[user.role] ?? 'users';
+
+    const rows = await tenantDataSource.query(`SELECT password FROM "${table}" WHERE id = $1`, [user.id]);
+    if (rows.length === 0) throw new NotFoundException('User not found');
+
+    const isValid = await bcrypt.compare(dto.currentPassword, rows[0].password);
+    if (!isValid) throw new BadRequestException('Current password is incorrect');
+
+    const hashed = await bcrypt.hash(dto.newPassword, 10);
+    await tenantDataSource.query(`UPDATE "${table}" SET password = $1 WHERE id = $2`, [hashed, user.id]);
+
+    return { success: true, message: 'Password changed successfully' };
+  }
+
+  // ==========================================
+  // ADMIN CHANGE PASSWORD FOR STAFF/TEACHER/STUDENT
+  // ==========================================
+  async adminChangePassword(user: CurrentUserPayload, dto: AdminChangePasswordDto) {
+    if (user.role !== 'ADMIN') throw new UnauthorizedException('Only admins can change other users passwords');
+
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+
+    const tableMap: Record<string, string> = {
+      STAFF: 'staffs', TEACHER: 'teachers', STUDENT: 'students',
+    };
+    const table = tableMap[dto.role.toUpperCase()];
+    if (!table) throw new BadRequestException('Invalid role. Must be STAFF, TEACHER, or STUDENT');
+
+    const rows = await tenantDataSource.query(`SELECT id FROM "${table}" WHERE id = $1`, [dto.userId]);
+    if (rows.length === 0) throw new NotFoundException('User not found');
+
+    const hashed = await bcrypt.hash(dto.newPassword, 10);
+    await tenantDataSource.query(`UPDATE "${table}" SET password = $1 WHERE id = $2`, [hashed, dto.userId]);
+
+    return { success: true, message: 'Password updated successfully' };
+  }
+
+  // ==========================================
+  // GET / UPDATE PROFILE
+  // ==========================================
+  async getProfile(user: CurrentUserPayload) {
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+
+    const tableMap: Record<string, string> = {
+      ADMIN: 'users', STAFF: 'staffs', TEACHER: 'teachers', STUDENT: 'students', PARENT: 'parents',
+    };
+    const table = tableMap[user.role] ?? 'users';
+
+    const rows = await tenantDataSource.query(`SELECT * FROM "${table}" WHERE id = $1`, [user.id]);
+    if (rows.length === 0) throw new NotFoundException('Profile not found');
+
+    const profile = { ...rows[0] };
+    delete profile.password;
+    return { success: true, profile };
+  }
+
+  // ==========================================
+  // DASHBOARD STATS
+  // ==========================================
+  async getDashboardStats(user: CurrentUserPayload) {
+    const db = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+
+    const [
+      studentRows,
+      teacherRows,
+      staffRows,
+      classRows,
+      feeRows,
+      pendingPaymentRows,
+      announcementRows,
+    ] = await Promise.all([
+      db.query(`SELECT COUNT(*) as count FROM students WHERE status = 'active'`),
+      db.query(`SELECT COUNT(*) as count FROM teachers WHERE status = 'active'`),
+      db.query(`SELECT COUNT(*) as count FROM staffs WHERE status = 'active'`),
+      db.query(`SELECT COUNT(*) as count FROM classes WHERE status = 'active'`),
+      db.query(`SELECT COALESCE(SUM(amount), 0) as total FROM payment_submissions WHERE status = 'approved'`),
+      db.query(`SELECT COUNT(*) as count FROM payment_submissions WHERE status = 'pending'`),
+      db.query(`SELECT id, title, type, "targetAudience", "createdAt" FROM announcements WHERE status = 'active' ORDER BY "createdAt" DESC LIMIT 5`),
+    ]);
+
+    return {
+      success: true,
+      stats: {
+        totalStudents: parseInt(studentRows[0]?.count ?? '0'),
+        totalTeachers: parseInt(teacherRows[0]?.count ?? '0'),
+        totalStaff: parseInt(staffRows[0]?.count ?? '0'),
+        totalClasses: parseInt(classRows[0]?.count ?? '0'),
+        feesCollected: parseFloat(feeRows[0]?.total ?? '0'),
+        pendingPayments: parseInt(pendingPaymentRows[0]?.count ?? '0'),
+        recentAnnouncements: announcementRows,
+      },
+    };
+  }
+
+  async updateProfile(user: CurrentUserPayload, data: Record<string, any>) {
+    const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+
+    const tableMap: Record<string, string> = {
+      ADMIN: 'users', STAFF: 'staffs', TEACHER: 'teachers', STUDENT: 'students', PARENT: 'parents',
+    };
+    const table = tableMap[user.role] ?? 'users';
+
+    // Whitelist allowed fields
+    const allowed = ['name', 'fullName', 'phone', 'address', 'avatarUrl', 'bio'];
+    const updates: Record<string, any> = {};
+    for (const key of allowed) {
+      if (data[key] !== undefined) updates[key] = data[key];
+    }
+
+    if (Object.keys(updates).length === 0) throw new BadRequestException('No valid fields to update');
+
+    const setClauses = Object.keys(updates).map((k, i) => `"${k}" = $${i + 2}`).join(', ');
+    const values = [user.id, ...Object.values(updates)];
+
+    await tenantDataSource.query(`UPDATE "${table}" SET ${setClauses} WHERE id = $1`, values);
+
+    return { success: true, message: 'Profile updated successfully' };
   }
 }

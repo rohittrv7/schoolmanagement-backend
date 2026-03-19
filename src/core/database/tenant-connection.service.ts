@@ -41,8 +41,11 @@ export class TenantConnectionService {
     if (this.dataSources.has(tenantKey)) {
       const existingDataSource = this.dataSources.get(tenantKey);
       if (existingDataSource && existingDataSource.isInitialized) {
+        console.log(`[Cache HIT] Reusing DB connection for tenant: ${tenantKey}`);
         return existingDataSource;
       }
+      // Stale entry — remove it so we reconnect cleanly
+      this.dataSources.delete(tenantKey);
     }
 
     // 2. Agar connection nahi hai, to naya banao
@@ -60,8 +63,15 @@ export class TenantConnectionService {
       url: safeDbUrl,
       ssl: isCloudDb ? { rejectUnauthorized: false } : false,
       extra: {
-        connectionTimeoutMillis: 10000,
-        statement_timeout: 10000,
+        // Pool settings — keeps connections alive so next request is instant
+        max: 5,                          // max pool size per tenant
+        min: 1,                          // keep at least 1 connection alive
+        idleTimeoutMillis: 60000,        // close idle connections after 60s
+        connectionTimeoutMillis: 8000,   // fail fast if can't connect in 8s
+        statement_timeout: 15000,
+        // Neon serverless: send keepalive to prevent cold starts
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10000,
       },
       entities: [
         Student,
@@ -88,6 +98,7 @@ export class TenantConnectionService {
     });
 
     try {
+      console.log(`[Cache MISS] Creating new DB connection for tenant: ${tenantKey}`);
       await dataSource.initialize();
       // Naye connection ko Map me save kar lo taaki agli baar jaldi mil jaye
       this.dataSources.set(tenantKey, dataSource);

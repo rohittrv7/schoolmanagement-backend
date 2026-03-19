@@ -426,7 +426,11 @@ export class StudentsService {
         );
       const studentRepo = tenantDataSource.getRepository(Student);
 
-      const student = await studentRepo.findOne({ where: { id: studentId } });
+      const student = await studentRepo
+        .createQueryBuilder('student')
+        .select(['student.id', 'student.linkedAccounts'])
+        .where('student.id = :id', { id: studentId })
+        .getOne();
       if (!student) {
         throw new NotFoundException('Student not found');
       }

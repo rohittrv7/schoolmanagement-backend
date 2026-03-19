@@ -4,10 +4,22 @@ import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
+import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { AppLoggerService } from './common/logger/logger.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.use(cookieParser());
+
+  // ─── Global Logging Interceptor ─────────────────────────────────────────
+  // Logs every request: method, route, status, response time, slow warnings
+  const appLogger = app.get(AppLoggerService);
+  app.useGlobalInterceptors(new LoggingInterceptor(appLogger));
+
+  // ─── Global Exception Filter ─────────────────────────────────────────────
+  // Catches all errors with full context (route, body, user, stack trace)
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -47,7 +59,6 @@ async function bootstrap() {
   }
 
   const configService = app.get<ConfigService>(ConfigService);
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
 
   const rawOrigins = configService.get<string>('FRONTEND_URL') || '';
   const allowedOrigins = rawOrigins

@@ -20,6 +20,7 @@ import { ParentsModule } from './modules/parents/parents.module';
 import { MarksModule } from './modules/marks/marks.module';
 import { RedisModule } from './modules/security/redis.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { MonitorModule } from './modules/monitor/monitor.module';
 
 @Module({
   imports: [
@@ -65,6 +66,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     ParentsModule,
     MarksModule,
     NotificationsModule,
+    MonitorModule,
   ],
   controllers: [AppController],
   providers: [AppService],

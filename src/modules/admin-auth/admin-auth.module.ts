@@ -7,6 +7,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { School } from '../super-admin/entities/school.entity';
 import { TenantConnectionService } from 'src/core/database/tenant-connection.service';
 import { JwtStrategy } from './jwt.strategy';
+import { EmailService } from '../super-admin/email.service';
 
 @Module({
   imports: [
@@ -24,7 +25,7 @@ import { JwtStrategy } from './jwt.strategy';
       }),
     }),
   ],
-  providers: [AdminAuthService, TenantConnectionService, JwtStrategy],
+  providers: [AdminAuthService, TenantConnectionService, JwtStrategy, EmailService],
   controllers: [AdminAuthController],
 })
 export class AdminAuthModule {}

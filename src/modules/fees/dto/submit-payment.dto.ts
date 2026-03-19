@@ -1,5 +1,6 @@
 import { IsString, IsNumber, IsOptional, Min } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 
 export class SubmitPaymentDto {
   @ApiProperty()
@@ -9,6 +10,7 @@ export class SubmitPaymentDto {
   @ApiProperty()
   @IsNumber()
   @Min(0)
+  @Type(() => Number)
   amount: number;
 
   @ApiProperty({ required: false })

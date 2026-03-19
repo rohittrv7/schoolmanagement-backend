@@ -13,10 +13,10 @@ import { RolesGuard } from '../security/guards/roles.guard';
 import { UserRole } from 'src/common/enums/user-role.enum';
 import { Roles } from 'src/common/decorators/roles.decorator';
 
-// ─── Public routes (no auth required) ───────────────────────────────────────
+// ─── Public routes (no auth required) ─────────────────────────────────────
 @Controller('super-admin')
 export class SuperAdminPublicController {
-  constructor(private readonly superAdminService: SuperAdminService) {}
+  constructor(private readonly superAdminService: SuperAdminService) { }
 
   private setCookie(res: Response, token: string) {
     const isProduction = process.env.NODE_ENV === 'production';
@@ -25,7 +25,7 @@ export class SuperAdminPublicController {
       secure: isProduction,
       sameSite: isProduction ? 'none' : 'lax',
       // domain: isProduction ? process.env.COOKIE_DOMAIN : '.localhost',
-      maxAge: 24 * 60 * 60 * 1000,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
     });
   }
 
@@ -50,7 +50,7 @@ export class SuperAdminPublicController {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.SUPER_ADMIN)
 export class SuperAdminController {
-  constructor(private readonly superAdminService: SuperAdminService) {}
+  constructor(private readonly superAdminService: SuperAdminService) { }
 
   @Get('logout')
   logout(@Res({ passthrough: true }) res: Response) {
