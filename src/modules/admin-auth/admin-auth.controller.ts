@@ -14,14 +14,11 @@ export class AdminAuthController {
 
   private setCookie(res: Response, token: string) {
     const isProduction = process.env.NODE_ENV === 'production';
-    // In dev, skip cookie — Bearer token in Authorization header handles auth cross-origin
-    // In production, set httpOnly cookie as additional security layer
-    if (!isProduction) return;
     res.cookie('Authentication', token, {
       httpOnly: true,
-      secure: true,       // production is always HTTPS
-      sameSite: 'none',   // cross-origin allowed in production
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days — matches JWT expiry
+      secure: isProduction,
+      sameSite: isProduction ? 'none' : 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
       path: '/',
     });
   }
