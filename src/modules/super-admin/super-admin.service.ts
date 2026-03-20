@@ -163,19 +163,30 @@ export class SuperAdminService {
     }
 
     // ==========================================
-    // 2. GENERATE UNIQUE 6-DIGIT SCHOOL ID
+    // 2. GENERATE OR VALIDATE SCHOOL CODE
     // ==========================================
-    let isUnique = false;
     let newSchoolId = '';
 
-    while (!isUnique) {
-      newSchoolId = this.generateRandomSchoolId();
-      // Database me check karo ki kya ye code pehle se kisi school ko assign hua hai
-      const existingId = await this.schoolRepo.findOne({
-        where: { schoolCode: newSchoolId },
+    if (dto.schoolCode) {
+      // Super admin provided a custom school code — just check uniqueness
+      const existingCode = await this.schoolRepo.findOne({
+        where: { schoolCode: dto.schoolCode },
       });
-      if (!existingId) {
-        isUnique = true; // Agar nahi hai, toh loop break kardo
+      if (existingCode) {
+        throw new ConflictException(
+          `School code "${dto.schoolCode}" is already in use. Please choose a different one.`,
+        );
+      }
+      newSchoolId = dto.schoolCode;
+    } else {
+      // Auto-generate a unique 6-digit numeric code
+      let isUnique = false;
+      while (!isUnique) {
+        newSchoolId = this.generateRandomSchoolId();
+        const existingId = await this.schoolRepo.findOne({
+          where: { schoolCode: newSchoolId },
+        });
+        if (!existingId) isUnique = true;
       }
     }
 
@@ -258,6 +269,80 @@ export class SuperAdminService {
     };
   }
 
+  async getSchoolStats(schoolId: string) {
+    const school = await this.schoolRepo
+      .createQueryBuilder('school')
+      .addSelect('school.dbUrl')
+      .where('school.id = :id', { id: schoolId })
+      .getOne();
+
+    if (!school) throw new NotFoundException('School not found.');
+
+    try {
+      const ds = await this.tenantConnectionService.getTenantDataSource(
+        school.email,
+        school.dbUrl,
+      );
+
+      const [studentRes, teacherRes, staffRes] = await Promise.all([
+        ds.query(`SELECT COUNT(*) as count FROM students`),
+        ds.query(`SELECT COUNT(*) as count FROM teachers`),
+        ds.query(`SELECT COUNT(*) as count FROM staff`),
+      ]);
+
+      return {
+        success: true,
+        stats: {
+          students: parseInt(studentRes[0]?.count ?? '0', 10),
+          teachers: parseInt(teacherRes[0]?.count ?? '0', 10),
+          staff: parseInt(staffRes[0]?.count ?? '0', 10),
+        },
+      };
+    } catch {
+      // If tenant DB unreachable, return zeros gracefully
+      return {
+        success: true,
+        stats: { students: 0, teachers: 0, staff: 0 },
+      };
+    }
+  }
+
+  async getAllSchoolsWithStats() {
+    const schools = await this.schoolRepo
+      .createQueryBuilder('school')
+      .addSelect('school.dbUrl')
+      .orderBy('school.createdAt', 'DESC')
+      .getMany();
+
+    const results = await Promise.allSettled(
+      schools.map(async (school) => {
+        let stats = { students: 0, teachers: 0, staff: 0 };
+        try {
+          const ds = await this.tenantConnectionService.getTenantDataSource(
+            school.email,
+            school.dbUrl,
+          );
+          const [studentRes, teacherRes, staffRes] = await Promise.all([
+            ds.query(`SELECT COUNT(*) as count FROM students`),
+            ds.query(`SELECT COUNT(*) as count FROM teachers`),
+            ds.query(`SELECT COUNT(*) as count FROM staff`),
+          ]);
+          stats = {
+            students: parseInt(studentRes[0]?.count ?? '0', 10),
+            teachers: parseInt(teacherRes[0]?.count ?? '0', 10),
+            staff: parseInt(staffRes[0]?.count ?? '0', 10),
+          };
+        } catch {
+          // Tenant DB unreachable — keep zeros
+        }
+        const { dbUrl: _dbUrl, ...safeSchool } = school as any;
+        return { ...safeSchool, ...stats };
+      }),
+    );
+
+    return results.map((r) => (r.status === 'fulfilled' ? r.value : null)).filter(Boolean);
+  }
+
   async getAllSchools() {
     // Ye list dashboard me dikhegi. dbUrl automatically decrypt ho jayega
     return await this.schoolRepo.find({ order: { createdAt: 'DESC' } });
@@ -276,7 +361,6 @@ export class SuperAdminService {
     return {
       success: true,
       message: `Features retrieved for ${school.schoolName}`,
-      // Hum sirf features ki array return kar rahe hain, poora school object nahi
       features: school.features,
     };
   }

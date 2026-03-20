@@ -124,10 +124,17 @@ export class StaffService {
           'assignedFeatures',
           'status',
           'createdAt',
-        ], // Password hide kar diya
+        ],
         order: { createdAt: 'DESC' },
       });
-      return { success: true, data: staffs };
+
+      return {
+        success: true,
+        data: staffs.map((s) => ({
+          ...s,
+          assignedFeatures: this.parseSimpleArray(s.assignedFeatures),
+        })),
+      };
     } catch {
       throw new InternalServerErrorException('Failed to fetch staff list.');
     }
@@ -195,6 +202,35 @@ export class StaffService {
     }
   }
 
+  // Shared helper to parse simple-array from PostgreSQL
+  private parseSimpleArray(val: any): string[] {
+    if (!val) return [];
+    if (Array.isArray(val)) {
+      const joined = val.join(',');
+      if (joined.includes('{') || joined.includes('}')) {
+        return joined
+          .replace(/[{}"]/g, '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s && s !== '[]');
+      }
+      return val
+        .map((s: string) => s.replace(/^["']|["']$/g, '').trim())
+        .filter((s: string) => s && s !== '[]' && s !== '""');
+    }
+    if (typeof val === 'string') {
+      const t = val.trim();
+      if (!t || t === '[]') return [];
+      const inner =
+        t.startsWith('{') && t.endsWith('}') ? t.slice(1, -1) : t;
+      return inner
+        .split(',')
+        .map((s) => s.replace(/^"(.*)"$/, '$1').trim())
+        .filter((s) => s && s !== '[]');
+    }
+    return [];
+  }
+
   async getStaffFeatures(user: CurrentUserPayload, id: string) {
     try {
       const tenantDataSource =
@@ -213,24 +249,10 @@ export class StaffService {
         throw new NotFoundException(`Staff with ID ${id} not found.`);
       }
 
-      // ==========================================
-      // 👇 TYPEORM SIMPLE-ARRAY BUG FIX
-      // ==========================================
-      let cleanFeatures = staff.assignedFeatures || [];
-
-      // Ye filter kachre (like '[]', '""', ya empty string) ko hamesha ke liye hata dega
-      cleanFeatures = cleanFeatures.filter(
-        (feature) =>
-          feature &&
-          feature.trim() !== '' &&
-          feature !== '[]' &&
-          feature !== '""',
-      );
-
       return {
         success: true,
         message: `Features retrieved for ${staff.name}`,
-        features: cleanFeatures, // Ab hamesha clean array aayega: [] ya ['FEES']
+        features: this.parseSimpleArray(staff.assignedFeatures),
       };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
@@ -258,19 +280,10 @@ export class StaffService {
         throw new NotFoundException(`Staff with ID ${user.id} not found.`);
       }
 
-      let cleanFeatures = staff.assignedFeatures || [];
-      cleanFeatures = cleanFeatures.filter(
-        (feature) =>
-          feature &&
-          feature.trim() !== '' &&
-          feature !== '[]' &&
-          feature !== '""',
-      );
-
       return {
         success: true,
         message: `Features retrieved for ${staff.name}`,
-        features: cleanFeatures,
+        features: this.parseSimpleArray(staff.assignedFeatures),
       };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
@@ -305,15 +318,18 @@ export class StaffService {
 
       // Check if frontend ne assignedFeatures bheja hai (empty array [] bhi ho sakta hai features hatane ke liye)
       if (dto.assignedFeatures !== undefined) {
+        // Clean incoming features — strip any PostgreSQL array literal artifacts
+        const cleanedFeatures = this.parseSimpleArray(dto.assignedFeatures);
+
         // Agar features assign kiye ja rahe hain, toh validate karo
-        if (dto.assignedFeatures.length > 0) {
+        if (cleanedFeatures.length > 0) {
           const availableFeaturesData = (await tenantDataSource.query(
             `SELECT code FROM "tenant_features"`,
           )) as unknown as { code: string }[];
 
           const availableCodes = availableFeaturesData.map((f) => f.code);
 
-          for (const feature of dto.assignedFeatures) {
+          for (const feature of cleanedFeatures) {
             if (!availableCodes.includes(feature)) {
               throw new BadRequestException(
                 `Cannot assign feature '${feature}'. Your school does not have this module.`,
@@ -322,10 +338,7 @@ export class StaffService {
           }
         }
 
-        // ==========================================
-        // 3. SIRF FEATURES UPDATE KARO (Baaki details safe rahengi)
-        // ==========================================
-        staff.assignedFeatures = dto.assignedFeatures;
+        staff.assignedFeatures = cleanedFeatures;
       }
 
       // Save the updated staff

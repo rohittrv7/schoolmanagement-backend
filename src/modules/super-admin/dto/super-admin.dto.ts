@@ -7,6 +7,7 @@ import {
   IsUrl,
   IsArray,
   ArrayNotEmpty,
+  Matches,
 } from 'class-validator';
 
 // 1. School Add Karne Ke Liye
@@ -34,6 +35,13 @@ export class CreateSchoolDto {
   @IsString()
   @IsNotEmpty()
   dbUrl: string; // Ye plain text me aayega, backend encrypt karega
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^[A-Za-z0-9_-]+$/, {
+    message: 'schoolCode can only contain letters, numbers, hyphens and underscores',
+  })
+  schoolCode?: string; // Optional — if not provided, auto-generated
 }
 
 // 2. Settings Update Karne Ke Liye

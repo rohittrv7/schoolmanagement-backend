@@ -22,6 +22,9 @@ export class TeachersService {
     private emailService: EmailService,
   ) {}
 
+  // ==========================================
+  // DROPDOWN — id, name, assignments
+  // ==========================================
   async getTeachersDropdown(user: CurrentUserPayload) {
     try {
       const tenantDataSource =
@@ -29,19 +32,21 @@ export class TeachersService {
           user.email,
           user.dbUrl,
         );
-
       const teacherRepo = tenantDataSource.getRepository(Teacher);
 
-      // Sirf ID aur Name nikalenge taaki API super fast ho
       const teachers = await teacherRepo.find({
-        select: ['id', 'name'],
+        select: ['id', 'name', 'assignments'],
         where: { status: 'active' },
         order: { name: 'ASC' },
       });
 
       return {
         success: true,
-        data: teachers,
+        data: teachers.map((t) => ({
+          id: t.id,
+          name: t.name,
+          assignments: t.assignments || [],
+        })),
       };
     } catch (error) {
       console.error('Fetch Teachers Dropdown Error:', error);
@@ -71,16 +76,17 @@ export class TeachersService {
       const hashedPassword = await bcrypt.hash(plainPassword, 10);
 
       const newTeacher = teacherRepo.create({
-        ...dto,
+        name: dto.name,
+        email: dto.email,
+        phone: dto.phone,
         password: hashedPassword,
+        assignments: dto.assignments || [],
       });
       const savedTeacher = await teacherRepo.save(newTeacher);
 
       try {
         await this.emailService.sendPasswordEmail(dto.email, plainPassword);
-        console.log(
-          `[Email Mock] Sent to ${dto.email}, Pass: ${plainPassword}`,
-        );
+        console.log(`[Email Mock] Sent to ${dto.email}, Pass: ${plainPassword}`);
       } catch (emailError) {
         console.error('Email failed to send:', emailError);
       }
@@ -111,56 +117,31 @@ export class TeachersService {
           user.email,
           user.dbUrl,
         );
-
       const teacherRepo = tenantDataSource.getRepository(Teacher);
-      const queryBuilder = teacherRepo.createQueryBuilder('teacher');
 
-      // 👇 NAYA: 'teacher.sections' ko select me add kiya
-      queryBuilder.select([
-        'teacher.id',
-        'teacher.name',
-        'teacher.email',
-        'teacher.phone',
-        'teacher.subjects',
-        'teacher.classes',
-        'teacher.sections',
-        'teacher.status',
-        'teacher.createdAt',
-      ]);
+      const qb = teacherRepo.createQueryBuilder('t');
 
-      // 👇 NAYA: 'teacher.sections' se bhi search ho sakega
       if (search) {
-        queryBuilder.andWhere(
-          '(teacher.name ILIKE :search OR teacher.email ILIKE :search OR teacher.subjects ILIKE :search OR teacher.classes ILIKE :search OR teacher.sections ILIKE :search)',
-          { search: `%${search}%` },
-        );
+        qb.where('(t.name ILIKE :s OR t.email ILIKE :s)', {
+          s: `%${search}%`,
+        });
       }
 
-      const skip = (page - 1) * limit;
-      queryBuilder.orderBy('teacher.createdAt', 'DESC').skip(skip).take(limit);
+      qb.orderBy('t.createdAt', 'DESC')
+        .skip((page - 1) * limit)
+        .take(limit);
 
-      const [teachers, total] = await queryBuilder.getManyAndCount();
+      const [teachers, total] = await qb.getManyAndCount();
 
-      // 👇 NAYA: sections array ko bhi clean kiya
-      const cleanTeachers = teachers.map((t) => ({
-        ...t,
-        subjects:
-          t.subjects?.filter(
-            (s) => s && s.trim() !== '' && s !== '[]' && s !== '""',
-          ) || [],
-        classes:
-          t.classes?.filter(
-            (c) => c && c.trim() !== '' && c !== '[]' && c !== '""',
-          ) || [],
-        sections:
-          t.sections?.filter(
-            (sec) => sec && sec.trim() !== '' && sec !== '[]' && sec !== '""',
-          ) || [],
-      }));
+      const safeTeachers = teachers.map((t) => {
+        const obj: any = { ...t };
+        delete obj.password;
+        return obj;
+      });
 
       return {
         success: true,
-        data: cleanTeachers,
+        data: safeTeachers,
         meta: {
           total,
           page,
@@ -196,7 +177,13 @@ export class TeachersService {
         if (emailExists) throw new ConflictException('Email already taken.');
       }
 
-      Object.assign(teacher, dto);
+      // Update only known fields
+      if (dto.name !== undefined) teacher.name = dto.name;
+      if (dto.email !== undefined) teacher.email = dto.email;
+      if ((dto as any).phone !== undefined) teacher.phone = (dto as any).phone;
+      if ((dto as any).assignments !== undefined)
+        teacher.assignments = (dto as any).assignments;
+
       const updatedTeacher = await teacherRepo.save(teacher);
 
       const safeTeacher = { ...updatedTeacher };

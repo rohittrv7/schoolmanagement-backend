@@ -74,7 +74,12 @@ export class SuperAdminController {
 
   @Get('schools')
   async getAllSchools() {
-    return this.superAdminService.getAllSchools();
+    return this.superAdminService.getAllSchoolsWithStats();
+  }
+
+  @Get('schools/:id/stats')
+  async getSchoolStats(@Param('id') schoolId: string) {
+    return this.superAdminService.getSchoolStats(schoolId);
   }
 
   @Get('features')

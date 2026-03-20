@@ -6,6 +6,12 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+export interface TeacherAssignment {
+  class: string;
+  sections: string[];
+  subjects: string[];
+}
+
 @Entity('teachers')
 export class Teacher {
   @PrimaryGeneratedColumn('uuid')
@@ -23,17 +29,21 @@ export class Teacher {
   @Column({ nullable: true })
   phone: string;
 
+  // New structured assignments: [{ class, sections[], subjects[] }]
+  @Column('jsonb', { nullable: true, default: [] })
+  assignments: TeacherAssignment[];
+
+  // Legacy columns — kept to avoid data loss (synchronize:true won't drop them)
   @Column('simple-array', { nullable: true, default: [] })
   subjects: string[];
 
   @Column('simple-array', { nullable: true, default: [] })
   classes: string[];
 
-  // 👇 NAYA: Sections field add kiya
   @Column('simple-array', { nullable: true, default: [] })
   sections: string[];
 
-  @Column({ default: 'active' }) // 'active', 'inactive'
+  @Column({ default: 'active' })
   status: string;
 
   @CreateDateColumn({ type: 'timestamptz' })

@@ -7,7 +7,22 @@ import {
   IsArray,
   IsInt,
   Min,
+  ValidateNested,
 } from 'class-validator';
+
+export class TeacherAssignmentDto {
+  @IsString()
+  @IsNotEmpty()
+  class: string;
+
+  @IsArray()
+  @IsString({ each: true })
+  sections: string[];
+
+  @IsArray()
+  @IsString({ each: true })
+  subjects: string[];
+}
 
 export class CreateTeacherDto {
   @IsString()
@@ -22,26 +37,16 @@ export class CreateTeacherDto {
   phone?: string;
 
   @IsArray()
-  @IsString({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => TeacherAssignmentDto)
   @IsOptional()
-  subjects?: string[];
-
-  @IsArray()
-  @IsString({ each: true })
-  @IsOptional()
-  classes?: string[];
-
-  // 👇 NAYA: Sections array validation
-  @IsArray()
-  @IsString({ each: true })
-  @IsOptional()
-  sections?: string[];
+  assignments?: TeacherAssignmentDto[];
 }
 
 export class GetTeachersQueryDto {
   @IsOptional()
   @IsString()
-  search?: string; // Name, Email, Classes, Sections ya Subjects se search karne ke liye
+  search?: string;
 
   @IsOptional()
   @Type(() => Number)
