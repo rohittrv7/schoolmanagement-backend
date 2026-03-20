@@ -82,7 +82,6 @@ export class AdminAuthService {
     } catch {
       throw new InternalServerErrorException('Database connection failed.');
     }
-
     // ==========================================
     // STEP 3: Multi-Table Search (Admin -> Staff -> Teacher -> Student -> Parent)
     // ==========================================
@@ -308,11 +307,32 @@ export class AdminAuthService {
     const safeSchool: Partial<School> = { ...school };
     delete safeSchool.dbUrl;
 
+    // Background mein tenant DB warmup karo — next requests fast hongi
+    this.warmupTenantDb(tenantDataSource);
+
     return {
       accessToken,
       user: safeUser, // 👈 Ab isme 100% role aayega!
       school: safeSchool,
     };
+  }
+
+  // Background warmup — login ke baad silently critical tables pre-fetch karo
+  // Taaki user jab dashboard pe jaaye toh DB already awake ho
+  private warmupTenantDb(tenantDataSource: DataSource): void {
+    setImmediate(async () => {
+      try {
+        await Promise.all([
+          tenantDataSource.query(`SELECT 1 FROM "students" LIMIT 1`),
+          tenantDataSource.query(`SELECT 1 FROM "teachers" LIMIT 1`),
+          tenantDataSource.query(`SELECT 1 FROM "staffs" LIMIT 1`),
+          tenantDataSource.query(`SELECT 1 FROM "classes" LIMIT 1`),
+        ]);
+        console.log('[Warmup] Tenant DB tables pre-fetched successfully');
+      } catch {
+        // Non-fatal — warmup fail hone se login affect nahi hoga
+      }
+    });
   }
 
   async getMyActiveFeatures(user: CurrentUserPayload) {
@@ -398,7 +418,10 @@ export class AdminAuthService {
       [dto.email, foundTable, token, expiresAt],
     );
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173')
+      .split(',')[0]
+      .trim()
+      .replace(/\/$/, ''); // First origin use karo, trailing slash hata do
     const resetLink = `${frontendUrl}/reset-password?token=${token}&school=${dto.schoolCode}`;
 
     await this.emailService.sendPasswordResetEmail(dto.email, resetLink);

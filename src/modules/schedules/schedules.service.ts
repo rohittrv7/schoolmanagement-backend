@@ -216,10 +216,14 @@ export class SchedulesService {
 
       const schedules = await queryBuilder.getMany();
 
-      // Enrich with teacher names
-      const teacherIds = [...new Set(schedules.map((s) => s.teacherId))];
+      // Enrich with teacher names — sirf ek query mein sab teachers fetch karo
+      const teacherIds = [...new Set(schedules.map((s) => s.teacherId).filter(Boolean))];
       const teachers = teacherIds.length > 0
-        ? await teacherRepo.findByIds(teacherIds)
+        ? await teacherRepo
+            .createQueryBuilder('t')
+            .select(['t.id', 't.name'])
+            .where('t.id IN (:...ids)', { ids: teacherIds })
+            .getMany()
         : [];
       const teacherMap = new Map(teachers.map((t) => [t.id, t]));
 

@@ -11,7 +11,7 @@ import { BookIssue } from 'src/modules/library/entities/book-issue.entity';
 import { BookReturn } from 'src/modules/library/entities/book-return.entity';
 import { Fine } from 'src/modules/library/entities/fine.entity';
 import { Reservation } from 'src/modules/library/entities/reservation.entity';
-import { Mark } from 'src/modules/marks/entities/mark.entity';
+// import { Mark } from 'src/modules/marks/entities/mark.entity'; // Exam/Rank feature — disabled
 import { Parent } from 'src/modules/parents/entities/parent.entity';
 import { ParentStudent } from 'src/modules/parents/entities/parent-student.entity';
 import { Schedule } from 'src/modules/schedules/entities/schedule.entity';
@@ -24,6 +24,29 @@ import { DataSource } from 'typeorm';
 export class TenantConnectionService {
   // Ye Map pehle se bane hue connections ko yaad rakhega (Cache)
   private dataSources: Map<string, DataSource> = new Map();
+
+  constructor() {
+    // Har 4 minute mein sab active connections ko ping karo
+    // Neon free tier 5 min idle pe sleep karta hai — ye usse rokta hai
+    setInterval(() => this.keepAliveAll(), 4 * 60 * 1000);
+  }
+
+  private async keepAliveAll(): Promise<void> {
+    if (this.dataSources.size === 0) return;
+    const entries = Array.from(this.dataSources.entries());
+    await Promise.allSettled(
+      entries.map(async ([key, ds]) => {
+        try {
+          if (ds.isInitialized) {
+            await ds.query('SELECT 1');
+          }
+        } catch {
+          // Connection dead — remove it so next request reconnects fresh
+          this.dataSources.delete(key);
+        }
+      }),
+    );
+  }
 
   async getTenantDataSource(
     tenantKey: string,
@@ -90,7 +113,7 @@ export class TenantConnectionService {
         BookReturn,
         Fine,
         Reservation,
-        Mark,
+        // Mark, // Exam/Rank feature — disabled
         Parent,
         ParentStudent,
       ],

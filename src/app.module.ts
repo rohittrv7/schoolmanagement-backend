@@ -17,7 +17,7 @@ import { AttendanceModule } from './modules/attendance/attendance.module';
 import { FeesModule } from './modules/fees/fees.module';
 import { LibraryModule } from './modules/library/library.module';
 import { ParentsModule } from './modules/parents/parents.module';
-import { MarksModule } from './modules/marks/marks.module';
+// import { MarksModule } from './modules/marks/marks.module'; // Exam/Rank feature — disabled
 import { RedisModule } from './modules/security/redis.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MonitorModule } from './modules/monitor/monitor.module';
@@ -64,7 +64,7 @@ import { MonitorModule } from './modules/monitor/monitor.module';
     FeesModule,
     LibraryModule,
     ParentsModule,
-    MarksModule,
+    // MarksModule, // Exam/Rank feature — disabled
     NotificationsModule,
     MonitorModule,
   ],
