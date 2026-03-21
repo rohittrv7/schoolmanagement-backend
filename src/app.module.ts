@@ -21,6 +21,7 @@ import { ParentsModule } from './modules/parents/parents.module';
 import { RedisModule } from './modules/security/redis.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { MonitorModule } from './modules/monitor/monitor.module';
+// import { AuditLogModule } from './modules/audit-log/audit-log.module';
 
 @Module({
   imports: [
@@ -67,6 +68,7 @@ import { MonitorModule } from './modules/monitor/monitor.module';
     // MarksModule, // Exam/Rank feature — disabled
     NotificationsModule,
     MonitorModule,
+    // AuditLogModule,
   ],
   controllers: [AppController],
   providers: [AppService],

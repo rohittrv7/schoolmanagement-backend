@@ -7,6 +7,8 @@ import cookieParser from 'cookie-parser';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { AppLoggerService } from './common/logger/logger.service';
+// import { AuditInterceptor } from './modules/audit-log/audit-log.interceptor';
+// import { AuditLogService } from './modules/audit-log/audit-log.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -16,6 +18,10 @@ async function bootstrap() {
   // Logs every request: method, route, status, response time, slow warnings
   const appLogger = app.get(AppLoggerService);
   app.useGlobalInterceptors(new LoggingInterceptor(appLogger));
+
+  // ─── Global Audit Interceptor (disabled — uncomment to enable) ───────────
+  // const auditLogService = app.get(AuditLogService);
+  // app.useGlobalInterceptors(new AuditInterceptor(auditLogService));
 
   // ─── Global Exception Filter ─────────────────────────────────────────────
   // Catches all errors with full context (route, body, user, stack trace)
