@@ -14,10 +14,15 @@ export class AdminAuthController {
 
   private setCookie(res: Response, token: string) {
     const isProduction = process.env.NODE_ENV === 'production';
+    const isSameDomain = !!process.env.COOKIE_DOMAIN; // set only on same-domain (Hostinger)
+
     res.cookie('Authentication', token, {
       httpOnly: true,
       secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
+      // same-domain: 'lax' (more secure), cross-domain: 'none' (required for cross-origin)
+      sameSite: isSameDomain ? 'lax' : 'none',
+      // domain only set on same-domain deployment (e.g. .yoursite.com covers all subdomains)
+      ...(isSameDomain && { domain: process.env.COOKIE_DOMAIN }),
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
       path: '/',
     });
@@ -48,7 +53,15 @@ export class AdminAuthController {
 
   @Get('logout')
   logout(@Res({ passthrough: true }) res: Response) {
-    res.cookie('Authentication', '', { httpOnly: true, secure: true, sameSite: 'none', expires: new Date(0) });
+    const isSameDomain = !!process.env.COOKIE_DOMAIN;
+    res.cookie('Authentication', '', {
+      httpOnly: true,
+      secure: true,
+      sameSite: isSameDomain ? 'lax' : 'none',
+      ...(isSameDomain && { domain: process.env.COOKIE_DOMAIN }),
+      expires: new Date(0),
+      path: '/',
+    });
     return { message: 'Logged out successfully' };
   }
 

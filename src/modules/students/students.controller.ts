@@ -121,11 +121,14 @@ export class StudentsController {
 
     // Set new JWT cookie for the switched account
     const isProduction = process.env.NODE_ENV === 'production';
+    const isSameDomain = !!process.env.COOKIE_DOMAIN;
     res.cookie('Authentication', result.accessToken, {
       httpOnly: true,
       secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days — same as login
+      sameSite: isSameDomain ? 'lax' : 'none',
+      ...(isSameDomain && { domain: process.env.COOKIE_DOMAIN }),
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
     });
 
     return {

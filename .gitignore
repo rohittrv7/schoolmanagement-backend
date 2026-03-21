@@ -41,6 +41,9 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+# Keep these example files (placeholders only, no real secrets):
+# .env.production.render
+# .env.production.hostinger
 
 # temp directory
 .temp
