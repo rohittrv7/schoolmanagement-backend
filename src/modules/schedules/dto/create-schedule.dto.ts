@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty } from 'class-validator';
+import { IsString, IsNotEmpty, IsBoolean, IsOptional } from 'class-validator';
 
 export class CreateScheduleDto {
   @IsString()
@@ -32,4 +32,8 @@ export class CreateScheduleDto {
   @IsString()
   @IsNotEmpty()
   roomNumber: string;
+
+  @IsBoolean()
+  @IsOptional()
+  canMarkAttendance?: boolean; // Default true — admin can disable per slot
 }

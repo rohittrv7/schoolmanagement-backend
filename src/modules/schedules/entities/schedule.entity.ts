@@ -38,6 +38,9 @@ export class Schedule {
   @Column({ default: 'active' }) // 'active', 'cancelled'
   status: string;
 
+  @Column({ default: true })
+  canMarkAttendance: boolean; // Admin controls whether teacher can mark attendance for this slot
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

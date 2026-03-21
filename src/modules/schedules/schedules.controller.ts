@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Body,
   Param,
   Delete,
@@ -44,5 +45,14 @@ export class SchedulesController {
   @Delete(':id')
   remove(@CurrentUser() user: CurrentUserPayload, @Param('id') id: string) {
     return this.schedulesService.remove(user, id);
+  }
+
+  @Patch(':id')
+  update(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+    @Body() updateDto: CreateScheduleDto,
+  ) {
+    return this.schedulesService.update(user, id, updateDto);
   }
 }

@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, ForbiddenException } from '@nestjs/common';
 import { TenantConnectionService } from '../../core/database/tenant-connection.service';
 import { Attendance } from './entities/attendance.entity';
 import { Student } from '../students/entities/student.entity';
@@ -91,8 +91,9 @@ export class AttendanceService {
       const teacherId = String(user.id);
 
       // Schedule table se teacher ki actual assigned class+section combinations fetch karo
+      // Only show classes where canMarkAttendance = true
       const scheduleRows: { classId: string; section: string }[] = await tenantDataSource.query(
-        `SELECT DISTINCT "classId", section FROM schedules WHERE "teacherId" = $1 AND status = 'active'`,
+        `SELECT DISTINCT "classId", section FROM schedules WHERE "teacherId" = $1 AND status = 'active' AND "canMarkAttendance" = true`,
         [teacherId],
       );
 
@@ -127,6 +128,17 @@ export class AttendanceService {
           user.email,
           user.dbUrl,
         );
+
+      // TEACHER guard: must have an active schedule with canMarkAttendance=true
+      if (user.role === UserRole.TEACHER) {
+        const allowed = await tenantDataSource.query(
+          `SELECT 1 FROM schedules WHERE "teacherId" = $1 AND "classId" = $2 AND section = $3 AND status = 'active' AND "canMarkAttendance" = true LIMIT 1`,
+          [String(user.id), classId, section],
+        );
+        if (!allowed.length) {
+          throw new ForbiddenException('You are not assigned to mark attendance for this class.');
+        }
+      }
 
       const studentRepo = tenantDataSource.getRepository(Student);
       const attendanceRepo = tenantDataSource.getRepository(Attendance);
@@ -175,6 +187,17 @@ export class AttendanceService {
         );
       const attendanceRepo = tenantDataSource.getRepository(Attendance);
       const teacherId = String(user.id);
+
+      // TEACHER guard: must have an active schedule with canMarkAttendance=true
+      if (user.role === UserRole.TEACHER) {
+        const allowed = await tenantDataSource.query(
+          `SELECT 1 FROM schedules WHERE "teacherId" = $1 AND "classId" = $2 AND section = $3 AND status = 'active' AND "canMarkAttendance" = true LIMIT 1`,
+          [teacherId, dto.classId, dto.section],
+        );
+        if (!allowed.length) {
+          throw new ForbiddenException('You are not assigned to mark attendance for this class.');
+        }
+      }
 
       // 1. Delete existing records for this class/section/date (taaki duplicates na banein aur update aasan ho)
       await attendanceRepo.delete({

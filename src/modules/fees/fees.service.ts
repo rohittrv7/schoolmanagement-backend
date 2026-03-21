@@ -251,10 +251,28 @@ export class FeesService {
       let studentIds = dto.studentIds ?? [];
       if (dto.classId && studentIds.length === 0) {
         const studentRepo = tenantDataSource.getRepository(Student);
-        const students = await studentRepo.find({
+
+        // Try matching by classId (UUID) first
+        let students = await studentRepo.find({
           where: { classId: dto.classId },
           select: ['id'],
         });
+
+        // Fallback: classId might be stored as className string — resolve via classes table
+        if (students.length === 0) {
+          const classRows = await tenantDataSource.query(
+            `SELECT "className" FROM "classes" WHERE id = $1 LIMIT 1`,
+            [dto.classId],
+          );
+          if (classRows.length > 0) {
+            const className = classRows[0].className;
+            students = await studentRepo.find({
+              where: { classId: className },
+              select: ['id'],
+            });
+          }
+        }
+
         studentIds = students.map((s) => s.id);
       }
 

@@ -466,10 +466,12 @@ async function main() {
   for (const s of scheduleData) {
     const teacher = teacherRows[s.teacherIdx];
     if (!teacher) continue;
+    // Only 09:00 start slots can mark attendance — all others blocked
+    const canMarkAttendance = s.start === '09:00';
     await db.query(
-      `INSERT INTO schedules ("teacherId", "classId", section, subject, "dayOfWeek", "startTime", "endTime", "roomNumber", status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')`,
-      [teacher.id, s.classId, s.section, s.subject, s.day, s.start, s.end, s.room]
+      `INSERT INTO schedules ("teacherId", "classId", section, subject, "dayOfWeek", "startTime", "endTime", "roomNumber", status, "canMarkAttendance")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', $9)`,
+      [teacher.id, s.classId, s.section, s.subject, s.day, s.start, s.end, s.room, canMarkAttendance]
     );
     scheduleCount++;
   }

@@ -3,6 +3,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
   ConflictException,
+  BadRequestException,
 } from '@nestjs/common';
 import { CreateScheduleDto } from './dto/create-schedule.dto';
 import { GetSchedulesQueryDto } from './dto/get-schedules-query.dto';
@@ -72,6 +73,29 @@ export class SchedulesService {
         );
       }
 
+      // Check 3: Max 2 distinct class+section combinations per teacher for canMarkAttendance=true
+      if (dto.canMarkAttendance) {
+        const existingAttendanceSlots: { classId: string; section: string }[] =
+          await scheduleRepo
+            .createQueryBuilder('s')
+            .select(['s.classId', 's.section'])
+            .where('s.teacherId = :teacherId', { teacherId: dto.teacherId })
+            .andWhere('s."canMarkAttendance" = true')
+            .getMany();
+
+        const distinctCombinations = new Set(
+          existingAttendanceSlots.map((s) => `${s.classId}|${s.section}`),
+        );
+        const newCombo = `${dto.classId}|${dto.section}`;
+
+        // Only count if this is a NEW combination (not already assigned)
+        if (!distinctCombinations.has(newCombo) && distinctCombinations.size >= 2) {
+          throw new BadRequestException(
+            `This teacher already has attendance marking enabled for ${distinctCombinations.size} class-section combinations. Maximum allowed is 2.`,
+          );
+        }
+      }
+
       const newSchedule = scheduleRepo.create(dto);
       const savedSchedule = await scheduleRepo.save(newSchedule);
 
@@ -82,6 +106,7 @@ export class SchedulesService {
       };
     } catch (error) {
       if (error instanceof ConflictException) throw error;
+      if (error instanceof BadRequestException) throw error;
       throw new InternalServerErrorException('Failed to create schedule.');
     }
   }
@@ -245,6 +270,95 @@ export class SchedulesService {
   }
 
   // UPDATE and DELETE functions
+  async update(user: CurrentUserPayload, id: string, dto: CreateScheduleDto) {
+    try {
+      const tenantDataSource =
+        await this.tenantConnectionService.getTenantDataSource(
+          user.email,
+          user.dbUrl,
+        );
+      const scheduleRepo = tenantDataSource.getRepository(Schedule);
+
+      const existing = await scheduleRepo.findOne({ where: { id } });
+      if (!existing) throw new NotFoundException('Schedule not found.');
+
+      // Check 1: Teacher overlap — exclude self
+      const teacherClash = await scheduleRepo
+        .createQueryBuilder('s')
+        .where('s.id != :id', { id })
+        .andWhere('s.teacherId = :teacherId', { teacherId: dto.teacherId })
+        .andWhere('s.dayOfWeek = :day', { day: dto.dayOfWeek })
+        .andWhere('s.startTime < :endTime', { endTime: dto.endTime })
+        .andWhere('s.endTime > :startTime', { startTime: dto.startTime })
+        .getOne();
+
+      if (teacherClash) {
+        throw new ConflictException(
+          `This teacher already has a class from ${teacherClash.startTime} to ${teacherClash.endTime} on ${dto.dayOfWeek}.`,
+        );
+      }
+
+      // Check 2: Room overlap — exclude self
+      const roomClash = await scheduleRepo
+        .createQueryBuilder('s')
+        .where('s.id != :id', { id })
+        .andWhere('s.roomNumber = :room', { room: dto.roomNumber })
+        .andWhere('s.dayOfWeek = :day', { day: dto.dayOfWeek })
+        .andWhere('s.startTime < :endTime', { endTime: dto.endTime })
+        .andWhere('s.endTime > :startTime', { startTime: dto.startTime })
+        .getOne();
+
+      if (roomClash) {
+        throw new ConflictException(
+          `Room ${dto.roomNumber} is already booked from ${roomClash.startTime} to ${roomClash.endTime} on ${dto.dayOfWeek}.`,
+        );
+      }
+
+      // Check 3: Max 2 distinct class+section per teacher for canMarkAttendance=true (exclude self)
+      if (dto.canMarkAttendance) {
+        const existingSlots: { classId: string; section: string }[] =
+          await scheduleRepo
+            .createQueryBuilder('s')
+            .select(['s.classId', 's.section'])
+            .where('s.id != :id', { id })
+            .andWhere('s.teacherId = :teacherId', { teacherId: dto.teacherId })
+            .andWhere('s."canMarkAttendance" = true')
+            .getMany();
+
+        const distinctCombinations = new Set(
+          existingSlots.map((s) => `${s.classId}|${s.section}`),
+        );
+        const newCombo = `${dto.classId}|${dto.section}`;
+
+        if (!distinctCombinations.has(newCombo) && distinctCombinations.size >= 2) {
+          throw new BadRequestException(
+            `This teacher already has attendance marking enabled for ${distinctCombinations.size} class-section combinations. Maximum allowed is 2.`,
+          );
+        }
+      }
+
+      await scheduleRepo.update(id, {
+        teacherId: dto.teacherId,
+        classId: dto.classId,
+        section: dto.section,
+        subject: dto.subject,
+        dayOfWeek: dto.dayOfWeek,
+        startTime: dto.startTime,
+        endTime: dto.endTime,
+        roomNumber: dto.roomNumber,
+        canMarkAttendance: dto.canMarkAttendance ?? true,
+      });
+
+      const updated = await scheduleRepo.findOne({ where: { id } });
+      return { success: true, message: 'Schedule updated successfully.', data: updated };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      if (error instanceof ConflictException) throw error;
+      if (error instanceof BadRequestException) throw error;
+      throw new InternalServerErrorException('Failed to update schedule.');
+    }
+  }
+
   async remove(user: CurrentUserPayload, id: string) {
     try {
       const tenantDataSource =

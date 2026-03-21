@@ -125,13 +125,13 @@ export class StudentsController {
       httpOnly: true,
       secure: isProduction,
       sameSite: isProduction ? 'none' : 'lax',
-      // domain: isProduction ? process.env.domain : '.localhost',
-      maxAge: 24 * 60 * 60 * 1000,
+      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days — same as login
     });
 
     return {
       success: result.success,
       message: result.message,
+      accessToken: result.accessToken,
       student: result.student,
     };
   }
