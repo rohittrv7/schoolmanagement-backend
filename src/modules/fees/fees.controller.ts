@@ -161,6 +161,34 @@ export class FeesController {
     return this.feesService.getMyFees(user, studentId);
   }
 
+  @Get('students/:studentId/summary')
+  @ApiOperation({ summary: 'Get student payment summary (admin view)' })
+  async getStudentPaymentSummary(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.feesService.getStudentPaymentSummary(user, studentId);
+  }
+
+  @Patch('records/:id')
+  @ApiOperation({ summary: 'Update a pending fee record (due date, fee structure, term)' })
+  async updateFeeRecord(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+    @Body() dto: { dueDate?: string; feeStructureId?: string; term?: string },
+  ) {
+    return this.feesService.updateFeeRecord(user, id, dto);
+  }
+
+  @Delete('records/:id')
+  @ApiOperation({ summary: 'Delete a pending fee record (no approved payments)' })
+  async deleteFeeRecord(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+  ) {
+    return this.feesService.deleteFeeRecord(user, id);
+  }
+
   @Get('records')
   @ApiOperation({ summary: 'Get all fee records (admin)' })
   async getFeeRecords(

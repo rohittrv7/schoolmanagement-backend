@@ -826,6 +826,134 @@ export class FeesService {
   }
 
   // ==========================================
+  // STUDENT PAYMENT HISTORY (ADMIN VIEW)
+  // ==========================================
+
+  async getStudentPaymentSummary(user: CurrentUserPayload, studentId: string) {
+    try {
+      const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+      const paymentSubmissionRepo = tenantDataSource.getRepository(PaymentSubmission);
+      const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const studentRepo = tenantDataSource.getRepository(Student);
+
+      const student = await studentRepo.findOne({ where: { id: studentId } });
+      if (!student) throw new NotFoundException('Student not found');
+
+      const feeRecords = await feeRecordRepo.find({
+        where: { studentId, schoolId: user.schoolId },
+        relations: ['feeStructure'],
+        order: { dueDate: 'DESC' },
+      });
+
+      const payments = await paymentSubmissionRepo.find({
+        where: { studentId, schoolId: user.schoolId, status: 'approved' },
+        order: { createdAt: 'ASC' },
+      });
+
+      // Group payments by month
+      const monthlyMap = new Map<string, number>();
+      for (const p of payments) {
+        const key = new Date(p.createdAt).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+        monthlyMap.set(key, (monthlyMap.get(key) ?? 0) + (parseFloat(p.amount as any) || 0));
+      }
+      const monthlyPayments = Array.from(monthlyMap.entries()).map(([month, amount]) => ({ month, amount }));
+
+      const totalPaid = payments.reduce((s, p) => s + (parseFloat(p.amount as any) || 0), 0);
+      const totalDue = feeRecords.reduce((s, r) => s + (parseFloat(r.totalAmount as any) || 0), 0);
+
+      return {
+        success: true,
+        student: { id: student.id, name: student.name, class: student.classId, rollNo: student.rollNo },
+        summary: { totalDue, totalPaid, totalPending: Math.max(0, totalDue - totalPaid) },
+        feeRecords: feeRecords.map((r) => ({
+          id: r.id,
+          feeStructure: r.feeStructure?.name ?? r.feeStructureId,
+          term: r.term,
+          totalAmount: parseFloat(r.totalAmount as any) || 0,
+          paidAmount: parseFloat(r.paidAmount as any) || 0,
+          dueDate: r.dueDate,
+          status: r.status,
+        })),
+        monthlyPayments,
+        payments: payments.map((p) => ({
+          id: p.id,
+          amount: parseFloat(p.amount as any) || 0,
+          lateFee: parseFloat(p.lateFeeAmount as any) || 0,
+          receiptNumber: p.receiptNumber,
+          date: p.createdAt,
+          notes: p.notes,
+        })),
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      console.error('Get Student Payment Summary Error:', error);
+      throw new InternalServerErrorException('Failed to get student payment summary');
+    }
+  }
+
+  // ==========================================
+  // FEE RECORD MANAGEMENT (EDIT / DELETE)
+  // ==========================================
+
+  async updateFeeRecord(
+    user: CurrentUserPayload,
+    id: string,
+    dto: { dueDate?: string; feeStructureId?: string; term?: string },
+  ) {
+    try {
+      const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+      const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const feeStructureRepo = tenantDataSource.getRepository(FeeStructure);
+
+      const record = await feeRecordRepo.findOne({ where: { id, schoolId: user.schoolId } });
+      if (!record) throw new NotFoundException('Fee record not found');
+      if (record.status === 'paid') throw new BadRequestException('Cannot edit a paid fee record');
+
+      if (dto.dueDate) record.dueDate = new Date(dto.dueDate);
+      if (dto.term !== undefined) record.term = (dto.term || '') as string;
+      if (dto.feeStructureId && dto.feeStructureId !== record.feeStructureId) {
+        const structure = await feeStructureRepo.findOne({ where: { id: dto.feeStructureId } });
+        if (!structure) throw new NotFoundException('Fee structure not found');
+        record.feeStructureId = dto.feeStructureId;
+        record.totalAmount = structure.totalAmount;
+        record.academicYear = structure.academicYear;
+      }
+
+      const saved = await feeRecordRepo.save(record);
+      return { success: true, message: 'Fee record updated', feeRecord: saved };
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) throw error;
+      console.error('Update Fee Record Error:', error);
+      throw new InternalServerErrorException('Failed to update fee record');
+    }
+  }
+
+  async deleteFeeRecord(user: CurrentUserPayload, id: string) {
+    try {
+      const tenantDataSource = await this.tenantConnectionService.getTenantDataSource(user.email, user.dbUrl);
+      const feeRecordRepo = tenantDataSource.getRepository(FeeRecord);
+      const paymentSubmissionRepo = tenantDataSource.getRepository(PaymentSubmission);
+
+      const record = await feeRecordRepo.findOne({ where: { id, schoolId: user.schoolId } });
+      if (!record) throw new NotFoundException('Fee record not found');
+      if (record.status === 'paid') throw new BadRequestException('Cannot delete a paid fee record');
+
+      // Block delete if any approved payment exists
+      const approvedPayment = await paymentSubmissionRepo.findOne({
+        where: { feeRecordId: id, status: 'approved' },
+      });
+      if (approvedPayment) throw new BadRequestException('Cannot delete a fee record with approved payments');
+
+      await feeRecordRepo.remove(record);
+      return { success: true, message: 'Fee record deleted' };
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) throw error;
+      console.error('Delete Fee Record Error:', error);
+      throw new InternalServerErrorException('Failed to delete fee record');
+    }
+  }
+
+  // ==========================================
   // REPORTS
   // ==========================================
 
@@ -843,22 +971,61 @@ export class FeesService {
       const paymentSubmissionRepo = tenantDataSource.getRepository(PaymentSubmission);
       const studentRepo = tenantDataSource.getRepository(Student);
 
-      const records = await feeRecordRepo.find({
+      // Fetch all fee records for this school
+      let records = await feeRecordRepo.find({
         where: { schoolId: user.schoolId },
         relations: ['feeStructure'],
       });
 
-      // Collect approved payment amounts per feeRecordId
-      const approvedPaymentsAll = await paymentSubmissionRepo.find({
+      // Fetch all approved payments for this school
+      let approvedPaymentsAll = await paymentSubmissionRepo.find({
         where: { schoolId: user.schoolId, status: 'approved' },
       });
+
+      // Apply date range filter to approved payments
+      if (filters.startDate || filters.endDate) {
+        approvedPaymentsAll = approvedPaymentsAll.filter((p) => {
+          const d = new Date(p.createdAt).toISOString().split('T')[0];
+          if (filters.startDate && d < filters.startDate) return false;
+          if (filters.endDate && d > filters.endDate) return false;
+          return true;
+        });
+      }
+
+      // Batch fetch all students
+      const uniqueStudentIds = [...new Set(records.map((r) => r.studentId))];
+      const students = uniqueStudentIds.length > 0
+        ? await studentRepo.findByIds(uniqueStudentIds)
+        : [];
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+
+      // Apply classId filter — filter records to only those belonging to students in the class
+      if (filters.classId) {
+        const classRows = await tenantDataSource.query(
+          `SELECT "className" FROM "classes" WHERE id = $1 LIMIT 1`,
+          [filters.classId],
+        );
+        const className = classRows.length > 0 ? classRows[0].className : null;
+        records = records.filter((r) => {
+          const student = studentMap.get(r.studentId);
+          if (!student) return false;
+          return student.classId === filters.classId || student.classId === className;
+        });
+      }
+
+      // Build approved amount map per feeRecordId (only for filtered payments)
       const approvedByRecord = new Map<string, number>();
       for (const p of approvedPaymentsAll) {
         const prev = approvedByRecord.get(p.feeRecordId) ?? 0;
         approvedByRecord.set(p.feeRecordId, prev + (parseFloat(p.amount as any) || 0));
       }
 
-      const totalCollected = approvedPaymentsAll.reduce((sum, p) => sum + (parseFloat(p.amount as any) || 0), 0);
+      // totalCollected: sum of approved payments for records in scope
+      const recordIds = new Set(records.map((r) => r.id));
+      const totalCollected = approvedPaymentsAll
+        .filter((p) => recordIds.has(p.feeRecordId))
+        .reduce((sum, p) => sum + (parseFloat(p.amount as any) || 0), 0);
+
       const totalPending = records
         .filter((r) => r.status !== 'paid')
         .reduce((sum, r) => {
@@ -873,13 +1040,6 @@ export class FeesService {
         }, 0);
       const totalAmount = records.reduce((sum, r) => sum + (parseFloat(r.totalAmount as any) || 0), 0);
       const collectionPercentage = totalAmount > 0 ? Math.round((totalCollected / totalAmount) * 100) : 0;
-
-      // Batch fetch all unique students referenced in fee records
-      const uniqueStudentIds = [...new Set(records.map((r) => r.studentId))];
-      const students = uniqueStudentIds.length > 0
-        ? await studentRepo.findByIds(uniqueStudentIds)
-        : [];
-      const studentMap = new Map(students.map((s) => [s.id, s]));
 
       // classWiseBreakdown: group by classId
       const classMap = new Map<string, { totalAmount: number; collectedAmount: number }>();
@@ -915,12 +1075,15 @@ export class FeesService {
         const student = studentMap.get(r.studentId);
         const dueDate = new Date(r.dueDate);
         const daysPastDue = Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
+        const totalAmt = parseFloat(r.totalAmount as any) || 0;
+        const paidAmt = parseFloat(r.paidAmount as any) || 0;
+        const due = Math.max(0, totalAmt - paidAmt);
         return {
           studentId: r.studentId,
           studentName: student?.name ?? 'Unknown',
           class: student ? `${student.classId}${student.section ? '-' + student.section : ''}` : 'Unknown',
-          totalDue: r.totalAmount - (r.paidAmount || 0),
-          overdueAmount: r.totalAmount - (r.paidAmount || 0),
+          totalDue: due,
+          overdueAmount: due,
           daysPastDue,
         };
       });
