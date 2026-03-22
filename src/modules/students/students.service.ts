@@ -454,6 +454,7 @@ export class StudentsService {
     targetStudentId: string,
   ) {
     try {
+      console.log(`[Students] switchAccount → tenant: ${user.email}, from: ${currentStudentId}, to: ${targetStudentId}, dbUrl present: ${!!user.dbUrl}`);
       const tenantDataSource =
         await this.tenantConnectionService.getTenantDataSource(
           user.email,
@@ -562,7 +563,7 @@ export class StudentsService {
       ) {
         throw error;
       }
-      console.error('Switch Account Error:', error);
+      console.error(`[Students] switchAccount FAILED → tenant: ${user.email}, from: ${currentStudentId}, to: ${targetStudentId}`, error?.message ?? error);
       throw new InternalServerErrorException('Failed to switch account');
     }
   }

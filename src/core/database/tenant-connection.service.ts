@@ -24,6 +24,8 @@ import { DataSource } from 'typeorm';
 export class TenantConnectionService {
   // Ye Map pehle se bane hue connections ko yaad rakhega (Cache)
   private dataSources: Map<string, DataSource> = new Map();
+  // In-flight connection promises — prevents duplicate connections for same tenant
+  private connecting: Map<string, Promise<DataSource>> = new Map();
 
   constructor() {
     // Har 4 minute mein sab active connections ko ping karo
@@ -54,25 +56,39 @@ export class TenantConnectionService {
   ): Promise<DataSource> {
     // Guard: dbUrl must be present
     if (!dbUrl) {
-      console.error(`[Error] dbUrl is missing for tenant: ${tenantKey}. Token may be expired or ENCRYPTION_KEY mismatch.`);
+      console.error(`[TenantDB] ❌ dbUrl missing for tenant: ${tenantKey}. Possible causes: expired token, ENCRYPTION_KEY mismatch, or school not registered.`);
       throw new InternalServerErrorException(
         'Failed to connect to the School Database.',
       );
     }
 
-    // 1. Agar connection pehle se hai aur active hai, to usi ko return kardo (Super Fast!)
+    // Mask URL for safe logging (show only host, hide credentials)
+    let maskedUrl = dbUrl;
+    try {
+      const u = new URL(dbUrl);
+      maskedUrl = `${u.protocol}//*****@${u.host}${u.pathname}`;
+    } catch { /* not a valid URL, log as-is */ }
+
+    // 1. Cache HIT — connection already exists and is active
     if (this.dataSources.has(tenantKey)) {
       const existingDataSource = this.dataSources.get(tenantKey);
       if (existingDataSource && existingDataSource.isInitialized) {
-        console.log(`[Cache HIT] Reusing DB connection for tenant: ${tenantKey}`);
+        console.log(`[TenantDB] ✅ Cache HIT — reusing connection for: ${tenantKey}`);
         return existingDataSource;
       }
       // Stale entry — remove it so we reconnect cleanly
+      console.warn(`[TenantDB] ⚠️ Stale connection found for: ${tenantKey} — reconnecting`);
       this.dataSources.delete(tenantKey);
     }
 
-    // 2. Agar connection nahi hai, to naya banao
-    // SSL sirf cloud DBs ke liye (neon, supabase, render, etc.) - local ke liye nahi
+    // 2. Deduplication — agar same tenant ke liye connection already ban raha hai,
+    //    to naya mat banao, usi promise ka wait karo (prevents 6x parallel connections)
+    if (this.connecting.has(tenantKey)) {
+      console.log(`[TenantDB] ⏳ Connection in-progress for: ${tenantKey} — waiting...`);
+      return this.connecting.get(tenantKey)!;
+    }
+
+    // 3. Cache MISS — create new connection
     const safeDbUrl = String(dbUrl || '');
     const isCloudDb = safeDbUrl.includes('neon.tech') ||
       safeDbUrl.includes('supabase.co') ||
@@ -86,13 +102,11 @@ export class TenantConnectionService {
       url: safeDbUrl,
       ssl: isCloudDb ? { rejectUnauthorized: false } : false,
       extra: {
-        // Pool settings — keeps connections alive so next request is instant
-        max: 5,                          // max pool size per tenant
-        min: 1,                          // keep at least 1 connection alive
-        idleTimeoutMillis: 60000,        // close idle connections after 60s
-        connectionTimeoutMillis: 8000,   // fail fast if can't connect in 8s
-        statement_timeout: 15000,
-        // Neon serverless: send keepalive to prevent cold starts
+        max: 5,
+        min: 1,
+        idleTimeoutMillis: 60000,
+        connectionTimeoutMillis: 15000,  // 15s — enough for Neon cold start
+        statement_timeout: 30000,
         keepAlive: true,
         keepAliveInitialDelayMillis: 10000,
       },
@@ -113,26 +127,57 @@ export class TenantConnectionService {
         BookReturn,
         Fine,
         Reservation,
-        // Mark, // Exam/Rank feature — disabled
         Parent,
         ParentStudent,
       ],
       synchronize: true,
     });
 
-    try {
-      console.log(`[Cache MISS] Creating new DB connection for tenant: ${tenantKey}`);
-      await dataSource.initialize();
-      // Naye connection ko Map me save kar lo taaki agli baar jaldi mil jaye
-      this.dataSources.set(tenantKey, dataSource);
-      console.log(`[Success] Connected to DB for tenant: ${tenantKey}`);
-      return dataSource;
-    } catch (error) {
-      console.error(`[Error] DB Connection failed for ${tenantKey}:`, error);
-      throw new InternalServerErrorException(
-        'Failed to connect to the School Database.',
-      );
-    }
+    console.log(`[TenantDB] 🔌 Cache MISS — connecting to DB for: ${tenantKey} | host: ${maskedUrl}`);
+
+    const tryConnect = async (attempt: number): Promise<DataSource> => {
+      try {
+        await dataSource.initialize();
+        this.dataSources.set(tenantKey, dataSource);
+        this.connecting.delete(tenantKey);
+        console.log(`[TenantDB] ✅ Connected successfully for: ${tenantKey}${attempt > 1 ? ` (attempt ${attempt})` : ''}`);
+        return dataSource;
+      } catch (error: any) {
+        const code = error?.code ?? 'UNKNOWN';
+        // Retry once on timeout/connection errors (Neon cold start)
+        if (attempt === 1 && ['ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND'].includes(code) === false) {
+          console.warn(`[TenantDB] ⚠️ Attempt ${attempt} failed for: ${tenantKey} (${code}) — retrying in 2s...`);
+          await new Promise((r) => setTimeout(r, 2000));
+          // Reset dataSource for retry
+          if (dataSource.isInitialized) await dataSource.destroy().catch(() => {});
+          return tryConnect(2);
+        }
+        this.connecting.delete(tenantKey);
+        const msg = error?.message ?? String(error);
+        console.error(
+          `[TenantDB] ❌ Connection FAILED for: ${tenantKey}\n` +
+          `  Host:  ${maskedUrl}\n` +
+          `  Code:  ${code}\n` +
+          `  Error: ${msg}\n` +
+          `  Hint:  ${
+            code === 'ENOTFOUND'
+              ? 'DNS resolution failed — DB host does not exist or is unreachable. Check if the Neon/Supabase project is active.'
+              : code === 'ECONNREFUSED'
+              ? 'Connection refused — DB server is down or port is blocked.'
+              : code === 'ETIMEDOUT'
+              ? 'Connection timed out — DB is sleeping or network is slow.'
+              : 'Check DB URL, credentials, and network connectivity.'
+          }`,
+        );
+        throw new InternalServerErrorException('Failed to connect to the School Database.');
+      }
+    };
+
+    const connectPromise = tryConnect(1);
+
+    // Store the in-flight promise so parallel requests wait on it
+    this.connecting.set(tenantKey, connectPromise);
+    return connectPromise;
   }
 
   // School delete/deactivate hone par connection close karne ke liye

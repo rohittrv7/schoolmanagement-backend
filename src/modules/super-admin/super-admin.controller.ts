@@ -67,6 +67,12 @@ export class SuperAdminController {
     return { message: 'Logged out successfully' };
   }
 
+  // Session check — used by frontend on refresh to verify token is still valid
+  @Get('me')
+  getMe() {
+    return { success: true };
+  }
+
   @Post('schools')
   async addSchool(@Body() dto: CreateSchoolDto) {
     return this.superAdminService.addSchool(dto);

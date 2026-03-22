@@ -144,6 +144,7 @@ export class SuperAdminService {
         fullName: admin.fullName,
         email: admin.email,
         avatarUrl: admin.avatarUrl,
+        role: 'SUPER_ADMIN',
       },
     };
   }

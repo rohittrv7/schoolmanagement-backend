@@ -17,12 +17,14 @@ import { SubmitPaymentDto, ApprovePaymentDto, RejectPaymentDto } from './dto/sub
 import { IsNull } from 'typeorm';
 import { ReceiptGenerationService } from './services/receipt-generation.service';
 import { Student } from '../students/entities/student.entity';
+import { NotificationsGateway } from '../notifications/notifications.gateway';
 
 @Injectable()
 export class FeesService {
   constructor(
     private readonly tenantConnectionService: TenantConnectionService,
     private readonly receiptGenerationService: ReceiptGenerationService,
+    private readonly notificationsGateway: NotificationsGateway,
   ) { }
 
   // ==========================================
@@ -222,6 +224,13 @@ export class FeesService {
 
       const saved = await feeRecordRepo.save(feeRecord);
 
+      // Notify student about new fee assignment
+      this.notificationsGateway.sendToStudent(dto.studentId, 'notification', {
+        title: 'New Fee Assigned',
+        message: `A new fee of ₹${feeRecord.totalAmount} has been assigned. Due: ${new Date(dto.dueDate).toLocaleDateString('en-IN')}`,
+        type: 'info',
+      });
+
       return {
         success: true,
         message: 'Fee assigned successfully',
@@ -326,6 +335,15 @@ export class FeesService {
         },
       );
 
+      // Notify each student about their new fee assignment
+      for (const record of result) {
+        this.notificationsGateway.sendToStudent(record.studentId, 'notification', {
+          title: 'New Fee Assigned',
+          message: `A new fee of ₹${record.totalAmount} has been assigned. Due: ${new Date(record.dueDate).toLocaleDateString('en-IN')}`,
+          type: 'info',
+        });
+      }
+
       return {
         success: true,
         message: `Fee assigned to ${result.length} students`,
@@ -396,6 +414,14 @@ export class FeesService {
       });
 
       const saved = await paymentSubmissionRepo.save(paymentSubmission);
+
+      // Notify admin about new payment submission awaiting approval
+      this.notificationsGateway.sendToAdmin(user.schoolId, 'notification', {
+        title: 'Payment Submitted',
+        message: `A student has submitted a payment of ₹${dto.amount} for approval.`,
+        type: 'info',
+        data: { paymentId: saved.id, studentId: feeRecord.studentId },
+      });
 
       return {
         success: true,
@@ -595,6 +621,7 @@ export class FeesService {
 
   async getMyFees(user: CurrentUserPayload, studentId: string) {
     try {
+      console.log(`[Fees] getMyFees → tenant: ${user.email}, studentId: ${studentId}, dbUrl present: ${!!user.dbUrl}`);
       const tenantDataSource =
         await this.tenantConnectionService.getTenantDataSource(
           user.email,
@@ -613,13 +640,14 @@ export class FeesService {
         feeRecords,
       };
     } catch (error) {
-      console.error('Get My Fees Error:', error);
+      console.error(`[Fees] getMyFees FAILED → tenant: ${user.email}`, error?.message ?? error);
       throw new InternalServerErrorException('Failed to get fees');
     }
   }
 
   async getPaymentHistory(user: CurrentUserPayload, studentId: string) {
     try {
+      console.log(`[Fees] getPaymentHistory → tenant: ${user.email}, studentId: ${studentId}, dbUrl present: ${!!user.dbUrl}`);
       const tenantDataSource =
         await this.tenantConnectionService.getTenantDataSource(
           user.email,
@@ -651,7 +679,7 @@ export class FeesService {
 
       return { success: true, submissions: enriched };
     } catch (error) {
-      console.error('Get Payment History Error:', error);
+      console.error(`[Fees] getPaymentHistory FAILED → tenant: ${user.email}, studentId: ${studentId}`, error?.message ?? error);
       throw new InternalServerErrorException('Failed to get payment history');
     }
   }

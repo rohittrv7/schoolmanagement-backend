@@ -9,10 +9,8 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 
-// Map: studentId -> Set of socketIds (one student can have multiple tabs)
-const studentSockets = new Map<string, Set<string>>();
-// Map: socketId -> studentId
-const socketToStudent = new Map<string, string>();
+// Map: socketId -> { type: 'student' | 'admin', id: string }
+const socketToUser = new Map<string, { type: 'student' | 'admin'; id: string }>();
 
 @WebSocketGateway({
   cors: {
@@ -32,42 +30,31 @@ export class NotificationsGateway
   }
 
   handleDisconnect(client: Socket) {
-    const studentId = socketToStudent.get(client.id);
-    if (studentId) {
-      const sockets = studentSockets.get(studentId);
-      if (sockets) {
-        sockets.delete(client.id);
-        if (sockets.size === 0) studentSockets.delete(studentId);
-      }
-      socketToStudent.delete(client.id);
-    }
+    socketToUser.delete(client.id);
     console.log(`[WS] Client disconnected: ${client.id}`);
   }
 
-  // Client registers their studentId after connecting
+  // Client registers after connecting — supports both student and admin
   @SubscribeMessage('register')
   handleRegister(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { studentId: string },
+    @MessageBody() data: { studentId?: string; adminId?: string },
   ) {
-    const { studentId } = data;
-    if (!studentId) return;
-
-    // Remove old mapping if exists
-    const oldStudentId = socketToStudent.get(client.id);
-    if (oldStudentId) {
-      studentSockets.get(oldStudentId)?.delete(client.id);
+    // Leave any previous rooms
+    const prev = socketToUser.get(client.id);
+    if (prev) {
+      client.leave(`${prev.type}:${prev.id}`);
     }
 
-    // Register new mapping
-    socketToStudent.set(client.id, studentId);
-    if (!studentSockets.has(studentId)) {
-      studentSockets.set(studentId, new Set());
+    if (data.adminId) {
+      socketToUser.set(client.id, { type: 'admin', id: data.adminId });
+      client.join(`admin:${data.adminId}`);
+      console.log(`[WS] Admin ${data.adminId} registered on socket ${client.id}`);
+    } else if (data.studentId) {
+      socketToUser.set(client.id, { type: 'student', id: data.studentId });
+      client.join(`student:${data.studentId}`);
+      console.log(`[WS] Student ${data.studentId} registered on socket ${client.id}`);
     }
-    studentSockets.get(studentId)!.add(client.id);
-
-    client.join(`student:${studentId}`);
-    console.log(`[WS] Student ${studentId} registered on socket ${client.id}`);
   }
 
   // Send notification to a specific student (all their tabs/devices)
@@ -75,12 +62,13 @@ export class NotificationsGateway
     this.server.to(`student:${studentId}`).emit(event, data);
   }
 
+  // Send notification to a specific admin (all their tabs/devices)
+  sendToAdmin(adminId: string, event: string, data: any) {
+    this.server.to(`admin:${adminId}`).emit(event, data);
+  }
+
   // Send notification to all connected clients
   broadcast(event: string, data: any) {
     this.server.emit(event, data);
-  }
-
-  getConnectedStudents(): string[] {
-    return Array.from(studentSockets.keys());
   }
 }

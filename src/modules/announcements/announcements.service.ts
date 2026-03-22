@@ -187,6 +187,7 @@ export class AnnouncementsService {
   // ==========================================
   async getMyNotices(user: CurrentUserPayload) {
     try {
+      console.log(`[Announcements] getMyNotices → tenant: ${user.email}, role: ${user.role}, schoolId: ${user.schoolId}`);
       const tenantDataSource =
         await this.tenantConnectionService.getTenantDataSource(
           user.email,
@@ -259,7 +260,7 @@ export class AnnouncementsService {
         data: formattedNotices, // 👈 Ab yahan wahi array jayega jo aapko chahiye
       };
     } catch (error) {
-      console.error('Fetch Notices Error:', error);
+      console.error(`[Announcements] getMyNotices FAILED → tenant: ${user.email}`, error?.message ?? error);
       throw new InternalServerErrorException('Failed to fetch announcements.');
     }
   }
