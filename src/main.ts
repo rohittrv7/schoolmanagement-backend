@@ -4,20 +4,32 @@ import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
+import compression from 'compression';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
+import { CacheControlInterceptor } from './common/interceptors/cache-control.interceptor';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { AppLoggerService } from './common/logger/logger.service';
-// import { AuditInterceptor } from './modules/audit-log/audit-log.interceptor';
-// import { AuditLogService } from './modules/audit-log/audit-log.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.use(cookieParser());
 
+  // ─── Gzip Compression ────────────────────────────────────────────────────
+  // Reduces response size by 60-80% — critical for slow networks
+  app.use(compression({ level: 6, threshold: 1024 })); // only compress > 1KB
+
+  // ─── HTTP Keep-Alive ─────────────────────────────────────────────────────
+  // Reuse TCP connections — saves 100-300ms per request on slow networks
+  const server = app.getHttpServer();
+  server.keepAliveTimeout = 65000;   // 65s (> load balancer 60s)
+  server.headersTimeout = 66000;
+
   // ─── Global Logging Interceptor ─────────────────────────────────────────
-  // Logs every request: method, route, status, response time, slow warnings
   const appLogger = app.get(AppLoggerService);
-  app.useGlobalInterceptors(new LoggingInterceptor(appLogger));
+  app.useGlobalInterceptors(
+    new LoggingInterceptor(appLogger),
+    new CacheControlInterceptor(),
+  );
 
   // ─── Global Audit Interceptor (disabled — uncomment to enable) ───────────
   // const auditLogService = app.get(AuditLogService);

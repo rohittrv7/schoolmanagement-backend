@@ -4,10 +4,10 @@ import {
   ConflictException,
   InternalServerErrorException,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
-import * as bcrypt from 'bcrypt';
 import { School } from './entities/school.entity';
 import { PlatformSetting } from './entities/setting.entity';
 import { SuperAdmin } from './entities/super-admin.entity';
@@ -18,9 +18,11 @@ import {
 } from './dto/super-admin.dto';
 import { LoginAdminDto, SetupAdminDto } from './dto/super-admin-auth.dto';
 import { JwtService } from '@nestjs/jwt';
+import * as bcrypt from 'bcrypt';
 import { Feature } from './entities/feature.entity';
 import { TenantConnectionService } from 'src/core/database/tenant-connection.service';
 import { EmailService } from './email.service';
+import { NotificationsGateway } from '../notifications/notifications.gateway';
 
 @Injectable()
 export class SuperAdminService {
@@ -36,8 +38,7 @@ export class SuperAdminService {
     private jwtService: JwtService,
     private readonly tenantConnectionService: TenantConnectionService,
     private emailService: EmailService,
-
-    // private emailService: EmailService,
+    private readonly notificationsGateway: NotificationsGateway,
   ) {}
 
   async onModuleInit() {
@@ -418,6 +419,13 @@ export class SuperAdminService {
     school.status = status;
     const updatedSchool = await this.schoolRepo.save(school);
 
+    // Force-logout all connected users of this school via WebSocket
+    if (status === 'inactive') {
+      this.notificationsGateway.sendToSchool(school.id, 'auth:force_logout', {
+        reason: 'This school account has been deactivated by the administrator.',
+      });
+    }
+
     // 4. Safely remove dbUrl before sending the response back to UI
     const schoolResponse = { ...updatedSchool };
     delete (schoolResponse as Partial<School>).dbUrl;
@@ -433,6 +441,75 @@ export class SuperAdminService {
   // PLATFORM SETTINGS APIs
   // ==========================================
 
+  // async updateSchoolCredentials(
+  //   schoolId: string,
+  //   dto: { email?: string; password?: string; principalName?: string },
+  // ) {
+  //   const school = await this.schoolRepo
+  //     .createQueryBuilder('school')
+  //     .addSelect('school.dbUrl')
+  //     .where('school.id = :id', { id: schoolId })
+  //     .getOne();
+
+  //   if (!school) throw new NotFoundException('School not found.');
+
+  //   if (!dto.email && !dto.password && !dto.principalName) {
+  //     throw new BadRequestException('At least one field (email, password, principalName) is required.');
+  //   }
+
+  //   let tenantDataSource;
+  //   try {
+  //     tenantDataSource = await this.tenantConnectionService.getTenantDataSource(school.email, school.dbUrl);
+  //   } catch {
+  //     throw new InternalServerErrorException('Could not connect to school database.');
+  //   }
+
+  //   // Update admin user in tenant DB
+  //   if (dto.email || dto.password) {
+  //     const updates: string[] = [];
+  //     const values: any[] = [];
+  //     let idx = 1;
+
+  //     if (dto.email) {
+  //       updates.push(`email = $${idx++}`);
+  //       values.push(dto.email);
+  //     }
+  //     if (dto.password) {
+  //       const hashed = await bcrypt.hash(dto.password, 10);
+  //       updates.push(`password = $${idx++}`);
+  //       values.push(hashed);
+  //     }
+
+  //     values.push('ADMIN');
+  //     await tenantDataSource.query(
+  //       `UPDATE users SET ${updates.join(', ')} WHERE role = $${idx}`,
+  //       values,
+  //     );
+  //   }
+
+  //   // Update master DB school record
+  //   if (dto.email) {
+  //     const existing = await this.schoolRepo.findOne({ where: { email: dto.email } });
+  //     if (existing && existing.id !== schoolId) {
+  //       throw new ConflictException('This email is already used by another school.');
+  //     }
+  //     school.email = dto.email;
+  //   }
+  //   if (dto.principalName) {
+  //     school.principalName = dto.principalName;
+  //   }
+
+  //   const updated = await this.schoolRepo.save(school);
+  //   const safeSchool = { ...updated } as Partial<School>;
+  //   delete safeSchool.dbUrl;
+
+  //   return {
+  //     success: true,
+  //     message: 'School credentials updated successfully.',
+  //     school: safeSchool,
+  //   };
+  // }
+
   async getSettings() {
     let settings = await this.settingsRepo.findOne({ where: { id: 1 } });
     if (!settings) {
@@ -442,6 +519,81 @@ export class SuperAdminService {
     }
     return settings;
   }
+
+  // ==========================================
+  // UPDATE SCHOOL CREDENTIALS (Super Admin)
+  // ==========================================
+  async updateSchoolCredentials(
+    schoolId: string,
+    dto: { email?: string; password?: string; principalName?: string },
+  ) {
+    const school = await this.schoolRepo
+      .createQueryBuilder('school')
+      .addSelect('school.dbUrl')
+      .where('school.id = :id', { id: schoolId })
+      .getOne();
+
+    if (!school) throw new NotFoundException('School not found.');
+
+    if (!dto.email && !dto.password && !dto.principalName) {
+      throw new BadRequestException('At least one field (email, password, principalName) is required.');
+    }
+
+    // Connect to tenant DB
+    let tenantDataSource;
+    try {
+      tenantDataSource = await this.tenantConnectionService.getTenantDataSource(school.email, school.dbUrl);
+    } catch {
+      throw new InternalServerErrorException('Could not connect to school database.');
+    }
+
+    // Update admin user in tenant DB
+    if (dto.email || dto.password) {
+      const updates: string[] = [];
+      const values: any[] = [];
+      let idx = 1;
+
+      if (dto.email) {
+        updates.push(`email = $${idx++}`);
+        values.push(dto.email);
+      }
+      if (dto.password) {
+        const hashed = await bcrypt.hash(dto.password, 10);
+        updates.push(`password = $${idx++}`);
+        values.push(hashed);
+      }
+
+      values.push('ADMIN'); // WHERE role = $N
+      await tenantDataSource.query(
+        `UPDATE users SET ${updates.join(', ')} WHERE role = $${idx}`,
+        values,
+      );
+    }
+
+    // Update master DB school record
+    if (dto.email) {
+      // Check email uniqueness in master DB
+      const existing = await this.schoolRepo.findOne({ where: { email: dto.email } });
+      if (existing && existing.id !== schoolId) {
+        throw new ConflictException('This email is already used by another school.');
+      }
+      school.email = dto.email;
+    }
+    if (dto.principalName) {
+      school.principalName = dto.principalName;
+    }
+
+    const updated = await this.schoolRepo.save(school);
+    const safeSchool = { ...updated } as Partial<School>;
+    delete safeSchool.dbUrl;
+
+    return {
+      success: true,
+      message: 'School credentials updated successfully.',
+      school: safeSchool,
+    };
+  }
+
 
   async updateSettings(dto: UpdateSettingsDto) {
     const settings = await this.getSettings();

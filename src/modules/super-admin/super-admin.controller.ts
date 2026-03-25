@@ -5,6 +5,7 @@ import {
   UpdateSettingsDto,
   UpdateProfileDto,
   UpdateSchoolFeaturesDto,
+  UpdateSchoolCredentialsDto,
 } from './dto/super-admin.dto';
 import { LoginAdminDto, SetupAdminDto } from './dto/super-admin-auth.dto';
 import type { Response } from 'express';
@@ -112,6 +113,14 @@ export class SuperAdminController {
     @Body('status') status: 'active' | 'inactive',
   ) {
     return this.superAdminService.toggleSchoolStatus(id, status);
+  }
+
+  @Patch('schools/:id/credentials')
+  async updateCredentials(
+    @Param('id') id: string,
+    @Body() dto: UpdateSchoolCredentialsDto,
+  ) {
+    return this.superAdminService.updateSchoolCredentials(id, dto);
   }
 
   @Get('settings')

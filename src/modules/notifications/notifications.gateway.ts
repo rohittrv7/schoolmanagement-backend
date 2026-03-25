@@ -34,11 +34,11 @@ export class NotificationsGateway
     console.log(`[WS] Client disconnected: ${client.id}`);
   }
 
-  // Client registers after connecting — supports both student and admin
+  // Client registers after connecting — supports student, admin, teacher, staff
   @SubscribeMessage('register')
   handleRegister(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { studentId?: string; adminId?: string },
+    @MessageBody() data: { studentId?: string; adminId?: string; userId?: string; schoolId?: string; role?: string },
   ) {
     // Leave any previous rooms
     const prev = socketToUser.get(client.id);
@@ -49,11 +49,21 @@ export class NotificationsGateway
     if (data.adminId) {
       socketToUser.set(client.id, { type: 'admin', id: data.adminId });
       client.join(`admin:${data.adminId}`);
+      // Also join school room for broadcast logout
+      if (data.schoolId) client.join(`school:${data.schoolId}`);
       console.log(`[WS] Admin ${data.adminId} registered on socket ${client.id}`);
     } else if (data.studentId) {
       socketToUser.set(client.id, { type: 'student', id: data.studentId });
       client.join(`student:${data.studentId}`);
+      if (data.schoolId) client.join(`school:${data.schoolId}`);
       console.log(`[WS] Student ${data.studentId} registered on socket ${client.id}`);
+    } else if (data.userId && data.schoolId) {
+      // Generic: teacher / staff / any role
+      const type = (data.role?.toLowerCase() ?? 'user') as any;
+      socketToUser.set(client.id, { type, id: data.userId });
+      client.join(`user:${data.userId}`);
+      client.join(`school:${data.schoolId}`);
+      console.log(`[WS] ${data.role ?? 'User'} ${data.userId} registered on socket ${client.id}`);
     }
   }
 
@@ -65,6 +75,11 @@ export class NotificationsGateway
   // Send notification to a specific admin (all their tabs/devices)
   sendToAdmin(adminId: string, event: string, data: any) {
     this.server.to(`admin:${adminId}`).emit(event, data);
+  }
+
+  // Force-logout ALL users of a school (deactivation)
+  sendToSchool(schoolId: string, event: string, data: any) {
+    this.server.to(`school:${schoolId}`).emit(event, data);
   }
 
   // Send notification to all connected clients

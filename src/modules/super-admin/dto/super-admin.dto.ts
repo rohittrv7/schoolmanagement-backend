@@ -80,3 +80,17 @@ export class UpdateSchoolFeaturesDto {
   @IsString({ each: true })
   featureCodes: string[]; // Example: ['ATTENDANCE', 'TRANSPORT']
 }
+
+export class UpdateSchoolCredentialsDto {
+  @IsEmail()
+  @IsOptional()
+  email?: string;
+
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @IsString()
+  @IsOptional()
+  principalName?: string;
+}
